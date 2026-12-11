@@ -13,7 +13,7 @@ import { WorkPerNode } from "../components/WorkPerNode";
 import { runHref } from "../lib/routes";
 
 import { verdictSentence } from "../lib/verdict";
-import { formatDuration, formatNumber, formatPercent, formatSpeedup } from "../lib/format";
+import { formatDuration, formatNumber, formatPercent, formatSpeedup, plural } from "../lib/format";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 
 function isNetworkReport(report: RunReport): report is NetworkReport {
@@ -152,7 +152,7 @@ export function ReportPage({ runId, scenario }: { runId: string; scenario: MockS
         <section aria-label="Work per node">
           <SectionTitle title="Work per node" note="Replications each node finished" />
           <WorkPerNode counts={report.tasks_per_peer}
-            note={`${report.timing.distributed_peers} nodes in the pool. ${report.tasks.failed_attempts} failed attempts were retried on another node; ${report.tasks.failed} replications failed for good.`} />
+            note={`${plural(report.timing.distributed_peers, "node", "nodes")} in the pool. ${plural(report.tasks.failed_attempts, "failed attempt was", "failed attempts were")} retried on another node; ${plural(report.tasks.failed, "replication", "replications")} failed for good.`} />
         </section>
         <section aria-label="Timing">
           <SectionTitle title="Time taken" note="Across the pool, and on one node" />

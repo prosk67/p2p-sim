@@ -2,6 +2,7 @@ name: p2p-sim
 
 # Container hardening shared by every service: no Linux capabilities, no
 # privilege escalation, immutable root filesystem, bounded process count.
+# Nodes raise the process bound and carry no memory or CPU limit.
 x-hardening: &hardening
   read_only: true
   cap_drop:
@@ -20,7 +21,9 @@ x-node: &node
     context: .
     dockerfile: node/Dockerfile
   image: p2p-sim-node:latest
-  mem_limit: 768m
+  # No memory or CPU cap: a node may use the whole machine for heavy runs.
+  # More processes, though: one Python simulator per CPU, each with threads.
+  pids_limit: 4096
   # Come back after a reboot (once Docker and Tailscale are up) and keep
   # serving the pool even when nobody has the GUI open.
   restart: unless-stopped

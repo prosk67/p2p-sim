@@ -320,7 +320,7 @@ Bodies are capped in `decodeJSONLimit` (4 MiB plus metadata for runs and plans).
 
 ### Slots: one budget for all work
 
-`worker.Executor` is the node's only concurrency budget (`max_concurrent_tasks`, default 2). Four callers draw from it:
+`worker.Executor` is the node's only concurrency budget (`max_concurrent_tasks`, default one per CPU). Four callers draw from it:
 
 - `Executor.Execute` for batch tasks (`POST /task` and `LocalClient`)
 - `StreamSlots.Acquire` for live streams, capped at total − 1

@@ -74,7 +74,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
         <Button asChild variant="outline"><a href="#/new/attack">Set up another campaign</a></Button>
         <CopyJsonButton value={report} label="Copy report as JSON" />
       </>}>
-        {scenario.label}: {scenario.tagline}. {report.plan.parts === 1 ? "Computed by one node." : `Computed by ${report.plan.parts} nodes advancing in lock-step.`}
+        {scenario.label}: {scenario.tagline} {report.plan.parts === 1 ? "Computed by one node." : `Computed by ${report.plan.parts} nodes advancing in lock-step.`}
       </ReportToolbar>
 
       {report.stale && <Notice kind="warning">This is a stored snapshot: the coordinator is unavailable.</Notice>}

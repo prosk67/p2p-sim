@@ -1456,6 +1456,11 @@ html.presentation .pool-label { font-size: 17px; }
 @media (max-width: 720px) {
   .topbar { height: auto; flex-wrap: wrap; padding: var(--s-2) var(--s-4) 0; gap: 0 var(--s-4); }
   .primary-nav { order: 3; width: 100%; overflow-x: auto; height: 44px; }
+  /* Room for all five links on a phone: no lamps, tighter padding. */
+  .primary-nav { justify-content: space-between; gap: 0; }
+  .primary-nav a { padding: 2px var(--s-2) 0; }
+  .primary-nav a::before { display: none; }
+  .primary-nav a.is-active::after { left: var(--s-2); right: var(--s-2); }
   .topbar-status { gap: var(--s-3); }
   .page-content { padding: var(--s-5) var(--s-4) var(--s-7); }
   h1 { font-size: 2.125rem; }

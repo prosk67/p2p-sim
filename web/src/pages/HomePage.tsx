@@ -55,17 +55,22 @@ export function HomePage({ scenario }: { scenario: MockScenario }) {
 
   useEffect(() => {
     let active = true;
+    // Runs and the cluster load apart: the cluster call waits on unreachable
+    // nodes, and should not hold back the run list.
     const stop = startPolling(async () => {
-      try {
-        const [list, cluster] = await Promise.all([api.listRuns(8, 0), api.getCluster()]);
-        if (!active) return;
-        setRuns(list.runs);
-        setStored(list.total);
-        setNodes(cluster.nodes);
-        setError(null);
-      } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : "Could not reach the gateway.");
-      }
+      let failure: string | null = null;
+      const fail = (cause: unknown) => { failure = cause instanceof Error ? cause.message : "Could not reach the gateway."; };
+      await Promise.all([
+        api.listRuns(8, 0).then((list) => {
+          if (!active) return;
+          setRuns(list.runs);
+          setStored(list.total);
+        }).catch(fail),
+        api.getCluster().then((cluster) => {
+          if (active) setNodes(cluster.nodes);
+        }).catch(fail),
+      ]);
+      if (active) setError(failure);
     }, 4000);
     return () => { active = false; stop(); };
   }, [api]);

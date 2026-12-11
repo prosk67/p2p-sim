@@ -68,3 +68,8 @@ export function parseHash(hash: string): { route: string; id: string | null; que
   }
   return { route: route || "home", id, query: new URLSearchParams(search) };
 }
+
+/** "1 copy", "3 copies": the count followed by the word that fits it. */
+export function plural(count: number, one: string, many: string): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}

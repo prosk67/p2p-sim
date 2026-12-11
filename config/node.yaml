@@ -25,9 +25,12 @@ pdes_step_timeout: 30s
 # --- Executing tasks (every node) ---
 
 sim_timeout: 25s
-# Simulations this node runs at once, shared by its own batch and tasks
-# sent by other nodes. Extra requests get 503 and are placed elsewhere.
-max_concurrent_tasks: 2
+# Simulations this node runs at once, shared by its own batch, tasks sent by
+# other nodes, live streams and split-run partitions. Extra requests get 503
+# and are placed elsewhere. 0 = one per CPU the node may use, so each machine
+# in the pool contributes all of its cores. Set a number (or the
+# MAX_CONCURRENT_TASKS environment variable on one machine) to hold some back.
+max_concurrent_tasks: 0
 python_bin: python3
 sim_script: /app/sim/simulate.py
 

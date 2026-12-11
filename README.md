@@ -238,10 +238,11 @@ trusted set of nodes. These defaults limit exposure:
   only on a trusted LAN or VPN. Because every node exposes both `/run` and `/task`,
   every node is an entry point.
 - **Containers:** non-root user (uid 10001), `cap_drop: ALL`, `no-new-privileges`,
-  read-only root filesystem, `pids_limit`, `mem_limit`, and the config mounted read-only.
+  read-only root filesystem, `pids_limit`, and the config mounted read-only. Nodes have
+  no memory or CPU limit, so heavy runs can use the whole machine; the gateway keeps `mem_limit`.
 - **Toolchain:** Go 1.27, a supported release, since `net/http` is compiled into
   the binary.
-- **Execution limits:** `max_concurrent_tasks` (extra requests get 503),
+- **Execution limits:** `max_concurrent_tasks` (default one per CPU; extra requests get 503),
   `sim_timeout`, size-capped subprocess output, and 1 MiB request bodies. The
   subprocess runs without a shell, gets only numeric arguments, and sees a
   stripped-down environment (`PATH`, `LANG`), so secrets are not inherited.

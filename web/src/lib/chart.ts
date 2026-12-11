@@ -117,3 +117,37 @@ export function stepPath(
       : `H${x(point.x)}V${y(point.y)}`
   )).join("");
 }
+
+export interface PlacedLabel { x: number; anchor: "start" | "end"; row: number }
+
+/**
+ * Places a text label beside each vertical marker so that no two labels
+ * overlap and none runs past the plot. A label sits right of its marker, or
+ * left of it when it would cross plotRight, on the first row with room. When
+ * every row is full it takes the row whose labels end furthest away.
+ * Widths are estimated from the character count.
+ */
+export function placeMarkerLabels(
+  markers: Array<{ x: number; text: string }>,
+  plotRight: number,
+  { charWidth = 6.4, offset = 4, gap = 6, maxRows = 4 } = {},
+): PlacedLabel[] {
+  const rows: Array<Array<[number, number]>> = Array.from({ length: maxRows }, () => []);
+  const order = markers.map((_, i) => i).sort((a, b) => markers[a].x - markers[b].x);
+  const placed: PlacedLabel[] = new Array(markers.length);
+  for (const i of order) {
+    const { x, text } = markers[i];
+    const width = text.length * charWidth;
+    const anchor = x + offset + width > plotRight ? "end" : "start";
+    const span: [number, number] = anchor === "start" ? [x + offset, x + offset + width] : [x - offset - width, x - offset];
+    const clash = (row: Array<[number, number]>) => row.some(([a, b]) => span[0] < b + gap && a < span[1] + gap);
+    let row = rows.findIndex((r) => !clash(r));
+    if (row < 0) {
+      const distance = (r: Array<[number, number]>) => Math.min(...r.map(([a, b]) => Math.max(a - span[1], span[0] - b)));
+      row = rows.reduce((best, r, index) => (distance(r) > distance(rows[best]) ? index : best), 0);
+    }
+    rows[row].push(span);
+    placed[i] = { x: anchor === "start" ? x + offset : x - offset, anchor, row };
+  }
+  return placed;
+}

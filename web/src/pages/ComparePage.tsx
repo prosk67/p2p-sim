@@ -87,10 +87,11 @@ export function ComparePage({ scenario, ids }: { scenario: MockScenario; ids: st
     <section className="compare-section" aria-label={title}>
       <h2>{title}</h2>
       <div className="compare-scroll">
-        <Table className="compare-table">
+        {/* Fixed widths keep the Inputs and Results columns lined up. */}
+        <Table className="compare-table table-fixed" style={{ minWidth: `${16 + list.length * 15}rem` }}>
           <TableHeader>
             <TableRow>
-              <TableHead scope="col"><span className="sr-only">Field</span></TableHead>
+              <TableHead scope="col" className="w-64"><span className="sr-only">Field</span></TableHead>
               {list.map((run) => (
                 <TableHead scope="col" key={run.run_id}>
                   <a className="title-with-bullet" href={runHref(run.run_id)}><LineBullet kind={runKind(run)} />{runTitle(run)}</a>

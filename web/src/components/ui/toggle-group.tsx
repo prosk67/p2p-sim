@@ -75,7 +75,7 @@ function ToggleGroupItem({
           // A lever frame: every key carries a lamp; the chosen key is raised in ink and its lamp is lit.
           "group-data-[spacing=0]/toggle-group:min-h-[32px] group-data-[spacing=0]/toggle-group:gap-2 group-data-[spacing=0]/toggle-group:rounded-[4px] group-data-[spacing=0]/toggle-group:border-0 group-data-[spacing=0]/toggle-group:bg-transparent group-data-[spacing=0]/toggle-group:px-3 group-data-[spacing=0]/toggle-group:pt-[5px] group-data-[spacing=0]/toggle-group:pb-1",
           "group-data-[spacing=0]/toggle-group:before:size-[7px] group-data-[spacing=0]/toggle-group:before:shrink-0 group-data-[spacing=0]/toggle-group:before:rounded-full group-data-[spacing=0]/toggle-group:before:bg-foreground/15 group-data-[spacing=0]/toggle-group:before:shadow-[inset_0_1px_1px_rgb(0_0_0/0.25)] group-data-[spacing=0]/toggle-group:before:transition-[background-color,box-shadow] group-data-[spacing=0]/toggle-group:before:content-['']",
-          "group-data-[spacing=0]/toggle-group:hover:not-disabled:bg-card/70",
+          "group-data-[spacing=0]/toggle-group:hover:not-disabled:data-[state=off]:bg-card/70",
           "group-data-[spacing=0]/toggle-group:data-[state=on]:bg-primary group-data-[spacing=0]/toggle-group:data-[state=on]:shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_-2px_0_rgb(0_0_0/0.4),0_1px_2px_rgb(22_32_42/0.3)] group-data-[spacing=0]/toggle-group:data-[state=on]:before:bg-lamp group-data-[spacing=0]/toggle-group:data-[state=on]:before:shadow-[0_0_6px_1px_var(--lamp-caution)]"
         ),
         toggleVariants({

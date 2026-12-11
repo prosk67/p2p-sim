@@ -14,8 +14,37 @@ func TestDefaultsAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != Default() {
+	want := Default()
+	want.MaxConcurrentTasks = AutoConcurrentTasks()
+	if cfg != want {
 		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestConcurrentTasksDefaultToCPUsAndCanBePinned(t *testing.T) {
+	cfg, err := Load("", noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxConcurrentTasks < 1 || cfg.MaxConcurrentTasks != AutoConcurrentTasks() {
+		t.Fatalf("auto max_concurrent_tasks = %d, want %d", cfg.MaxConcurrentTasks, AutoConcurrentTasks())
+	}
+	cfg, err = Load("", func(k string) string {
+		if k == "MAX_CONCURRENT_TASKS" {
+			return "3"
+		}
+		return ""
+	})
+	if err != nil || cfg.MaxConcurrentTasks != 3 {
+		t.Fatalf("explicit max_concurrent_tasks = %d, %v; want 3", cfg.MaxConcurrentTasks, err)
+	}
+	if _, err := Load("", func(k string) string {
+		if k == "MAX_CONCURRENT_TASKS" {
+			return "-1"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("negative max_concurrent_tasks must be refused")
 	}
 }
 

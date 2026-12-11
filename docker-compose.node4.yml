@@ -16,8 +16,8 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
-    pids_limit: 128
-    mem_limit: 768m
+    # No memory or CPU cap, like the other nodes (see docker-compose.yml).
+    pids_limit: 4096
     restart: unless-stopped
     volumes:
       - ./config:/app/config:ro

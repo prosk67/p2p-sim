@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  clamp, lastAtOrBefore, linePath, linearScale, nearestIndex, seriesSummary,
+  clamp, lastAtOrBefore, linePath, linearScale, nearestIndex, placeMarkerLabels, seriesSummary,
   stepPath, tickLabel, tickValues, timeTicks,
 } from "./chart";
 
@@ -81,5 +81,26 @@ describe("seriesSummary", () => {
   it("handles empty and non-finite samples", () => {
     expect(seriesSummary("Delay", [])).toBe("Delay: no samples yet.");
     expect(seriesSummary("Delay", [Number.NaN])).toBe("Delay: no samples yet.");
+  });
+});
+
+describe("placeMarkerLabels", () => {
+  it("keeps labels of close markers on different rows", () => {
+    const placed = placeMarkerLabels([{ x: 100, text: "a1c1 up" }, { x: 120, text: "c2 down" }, { x: 400, text: "c2 up" }], 600);
+    expect(placed[0].row).not.toBe(placed[1].row);
+    expect(placed[2].row).toBe(0);
+  });
+
+  it("puts a label left of a marker near the right edge", () => {
+    const [label] = placeMarkerLabels([{ x: 590, text: "dc1c1 up" }], 600);
+    expect(label).toEqual({ x: 586, anchor: "end", row: 0 });
+  });
+
+  it("does not depend on the order the markers come in", () => {
+    const markers = [{ x: 300, text: "b down" }, { x: 100, text: "a down" }, { x: 110, text: "a up" }];
+    const placed = placeMarkerLabels(markers, 600);
+    expect(placed[1].row).toBe(0);
+    expect(placed[2].row).toBe(1);
+    expect(placed[0].row).toBe(0);
   });
 });

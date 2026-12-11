@@ -9,8 +9,8 @@ import { TopologyCanvas } from "../components/TopologyCanvas";
 import { Notice, SectionTitle } from "../components/PagePrimitives";
 import { ASPECT_WORD, SignalHead, aspectFor } from "../components/Signals";
 import { WorkPerNode } from "../components/WorkPerNode";
-import { linePath, niceScale, seriesSummary, timeTicks } from "../lib/chart";
-import { formatDuration } from "../lib/format";
+import { linePath, niceScale, placeMarkerLabels, seriesSummary, timeTicks } from "../lib/chart";
+import { formatDuration, plural } from "../lib/format";
 import { flowSlot, type Scenario } from "../lib/network";
 import { Button } from "@/components/ui/button";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
@@ -107,12 +107,16 @@ export function BandChart({ series, binWidth, duration, events, unit, scale = 1,
     >
       {(geometry, hover) => (
         <>
-          {events.map((e, i) => (
-            <g key={i} className="chart-event">
-              <line x1={geometry.x(e.t)} x2={geometry.x(e.t)} y1={geometry.plotTop} y2={geometry.plotBottom} />
-              <text x={geometry.x(e.t) + 4} y={geometry.plotTop + 12 + (i % 3) * 14}>{e.target} {e.action === "down" ? "down" : "up"}</text>
-            </g>
-          ))}
+          {(() => {
+            const markers = events.map((e) => ({ x: geometry.x(e.t), text: `${e.target} ${e.action === "down" ? "down" : "up"}` }));
+            const labels = placeMarkerLabels(markers, geometry.plotRight);
+            return markers.map((m, i) => (
+              <g key={i} className="chart-event">
+                <line x1={m.x} x2={m.x} y1={geometry.plotTop} y2={geometry.plotBottom} />
+                <text x={labels[i].x} y={geometry.plotTop + 12 + labels[i].row * 14} textAnchor={labels[i].anchor}>{m.text}</text>
+              </g>
+            ));
+          })()}
           {series.map((s) => <path key={`${s.name}-band`} d={area(s.band, geometry)} style={{ fill: s.color }} className="chart-band-fill" />)}
           {series.map((s) => <path key={s.name} d={path(s.band.mean, geometry)} style={{ stroke: s.color }} className="chart-series" />)}
           {hover !== null && (
@@ -223,7 +227,7 @@ export function NetworkReportView({ report, api }: { report: NetworkReport; runI
           </div>
           <SectionTitle title="Work per node" note="Copies each node simulated" />
           <WorkPerNode counts={report.tasks_per_peer}
-            note={`${report.tasks.failed_attempts} failed attempts were retried on another node; ${report.tasks.failed} copies failed for good. Seeds ${report.base_seed} to ${report.base_seed + report.replications_requested - 1}.`} />
+            note={`${plural(report.tasks.failed_attempts, "failed attempt was", "failed attempts were")} retried on another node; ${plural(report.tasks.failed, "copy", "copies")} failed for good. Seeds ${report.base_seed} to ${report.base_seed + report.replications_requested - 1}.`} />
         </section>
       </div>
 

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -33,7 +34,7 @@ type Config struct {
 
 	// Executing tasks.
 	SimTimeout         time.Duration `yaml:"sim_timeout"`          // per-subprocess limit; must be < request_timeout
-	MaxConcurrentTasks int           `yaml:"max_concurrent_tasks"` // simulations this node runs at once
+	MaxConcurrentTasks int           `yaml:"max_concurrent_tasks"` // simulations this node runs at once; 0 = one per usable CPU
 	PythonBin          string        `yaml:"python_bin"`
 	SimScript          string        `yaml:"sim_script"`
 
@@ -63,7 +64,7 @@ func Default() Config {
 		PhaseTimeout:       time.Hour,
 		PDEStepTimeout:     30 * time.Second,
 		SimTimeout:         25 * time.Second,
-		MaxConcurrentTasks: 2,
+		MaxConcurrentTasks: 0, // auto: one slot per CPU the node may use
 		PythonBin:          "python3",
 		SimScript:          "/app/sim/simulate.py",
 		Defaults: RunDefaults{
@@ -94,6 +95,9 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	}
 	if err := cfg.applyEnv(getenv); err != nil {
 		return cfg, err
+	}
+	if cfg.MaxConcurrentTasks == 0 {
+		cfg.MaxConcurrentTasks = AutoConcurrentTasks()
 	}
 	return cfg, cfg.Validate()
 }
@@ -143,6 +147,17 @@ func (c *Config) applyEnv(getenv func(string) string) error {
 	return nil
 }
 
+// AutoConcurrentTasks is the slot count used when max_concurrent_tasks is 0:
+// one simulation per CPU this process may use. GOMAXPROCS already honours
+// CPU affinity and any container CPU quota, so a node never claims more
+// cores than it can actually run on.
+func AutoConcurrentTasks() int {
+	if n := runtime.GOMAXPROCS(0); n > 0 {
+		return n
+	}
+	return 1
+}
+
 // Validate checks that settings are usable. Simulation defaults are validated
 // per request, where they are combined with the request body.
 func (c Config) Validate() error {
@@ -160,7 +175,7 @@ func (c Config) Validate() error {
 		// so failures come back as clean errors rather than timeouts.
 		return errors.New("sim_timeout must be > 0 and < request_timeout")
 	case c.MaxConcurrentTasks < 1:
-		return errors.New("max_concurrent_tasks must be >= 1")
+		return errors.New("max_concurrent_tasks must be >= 1 (or 0 in the file for one per CPU)")
 	case c.PythonBin == "" || c.SimScript == "":
 		return errors.New("python_bin and sim_script must not be empty")
 	}
