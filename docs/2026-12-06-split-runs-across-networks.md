@@ -30,8 +30,11 @@ steps there in one round instead of one window per round.
   arrival time plus `reach[target]`. It only reads state the simulation
   already keeps, plus wake-up times. The random streams and event order do
   not change.
-- A plan with no cut links never sends records. Every attack campaign is
-  such a plan, so its whole run is safe from the start.
+- A plan with no cut links never sends records, so its whole run is safe from
+  the start. Attack campaigns were such plans when this was written. Since
+  2026-12-23 their assets exchange traffic, and `attacksim.py` reports no
+  `eot`, so they run one window per round. The attack figures below describe
+  the old model: a split campaign is now slower than one node.
 - An adaptive span limits each round. It doubles while the slowest
   partition's compute stays under 0.25 s and halves above 1 s, which keeps
   live progress moving and steps well inside `pdes_step_timeout`.
