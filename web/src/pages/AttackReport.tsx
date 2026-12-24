@@ -26,6 +26,7 @@ function configFor(report: AttackReport): AttackConfig {
     intensity: scenario.intensity,
     capacity: scenario.capacity,
     defense: scenario.defense,
+    detect: scenario.detect ?? ATTACK_SCENARIOS[scenario.kind].defaultDetect,
   };
 }
 
@@ -141,6 +142,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
           <div><dt>Lookahead and windows</dt><dd>{report.plan.lookahead.toPrecision(4)} s, {report.plan.windows.toLocaleString()} windows</dd></div>
           <div><dt>Campaign scale</dt><dd>{compact(report.scenario.scale, 1)}</dd></div>
           <div><dt>Defensive posture</dt><dd>{report.scenario.defense}%</dd></div>
+          <div><dt>Detection time</dt><dd>{formatDuration(config.detect * config.duration)}</dd></div>
           {report.metrics && <div><dt>Samples merged</dt><dd>{report.metrics.samples.length.toLocaleString()} over {formatDuration(report.metrics.duration)}</dd></div>}
           {report.metrics?.totals && <CampaignTotals metrics={report.metrics} totals={report.metrics.totals} />}
         </dl>

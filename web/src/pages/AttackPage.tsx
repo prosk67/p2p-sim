@@ -26,6 +26,7 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
   const [intensity, setIntensity] = useState(scenario.defaultIntensity);
   const [capacity, setCapacity] = useState(scenario.defaultCapacity);
   const [defense, setDefense] = useState(60);
+  const [detect, setDetect] = useState(scenario.defaultDetect);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<ExecutionMode>("worker");
   const [pool, setPool] = useState<PoolNode[]>([]);
@@ -43,8 +44,8 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
   const [notice, setNotice] = useState<{ kind: "error" | "info"; text: string } | null>(null);
 
   const config = useMemo(
-    () => normalizeConfig({ kind, seed, duration: DEFAULT_DURATION, scale, intensity, capacity, defense }),
-    [kind, seed, scale, intensity, capacity, defense],
+    () => normalizeConfig({ kind, seed, duration: DEFAULT_DURATION, scale, intensity, capacity, defense, detect }),
+    [kind, seed, scale, intensity, capacity, defense, detect],
   );
   const campaign = useCampaign(api, config);
   const { show, reset } = campaign;
@@ -76,7 +77,7 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
 
   useEffect(() => {
     setPlan(null);
-  }, [kind, seed, scale, intensity, capacity, defense, parts, coordinator, mode]);
+  }, [kind, seed, scale, intensity, capacity, defense, detect, parts, coordinator, mode]);
 
   // A result only describes the settings it ran with, so changing one clears it.
   const hadResult = useRef(false);
@@ -126,6 +127,7 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
     setIntensity(definition.defaultIntensity);
     setCapacity(definition.defaultCapacity);
     setDefense(60);
+    setDetect(definition.defaultDetect);
     setSelectedId(null);
   };
 
@@ -197,6 +199,7 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
     setIntensity(scenario.defaultIntensity);
     setCapacity(scenario.defaultCapacity);
     setDefense(60);
+    setDetect(scenario.defaultDetect);
   };
 
   return (
@@ -218,12 +221,14 @@ export function AttackPage({ scenario: mockScenario }: { scenario: MockScenario 
           intensity={intensity}
           capacity={capacity}
           defense={defense}
+          detect={detect}
           seed={seed}
           onKind={chooseKind}
           onScale={setScale}
           onIntensity={setIntensity}
           onCapacity={setCapacity}
           onDefense={setDefense}
+          onDetect={setDetect}
           onSeed={setSeed}
           onReset={resetTuning}
         />

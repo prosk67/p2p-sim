@@ -7,6 +7,8 @@ The scenario describes a campaign and the assets ("tokens") it affects:
   * ``duration`` and ``step`` define the campaign timeline and sample grid;
   * ``scale``, ``intensity``, ``capacity`` and ``defense`` are the inputs the
     GUI exposes;
+  * ``detect`` is when the defenders react, as a fraction of the campaign
+    (optional; every kind has its own default);
   * ``phases`` are the named campaign phases (ids and start fractions);
   * ``nodes`` are the visible assets with their role, represented host count
     and stable index.
@@ -21,7 +23,8 @@ scripted; what follows from it is not:
   * ``synflood``: half-open handshakes hold slots of a finite connection table
     until they time out. Refused clients retry after 1 s and 2 s.
   * ``worm``: every infected host scans for others, in its own subnet and
-    across subnets. Isolation removes hosts at a limited rate.
+    across subnets. Isolation removes hosts at a limited rate; an isolated
+    host serves nobody until it comes back rebuilt and immune.
   * ``exfil``: hosts are taken over one by one, stage data chunks on the file
     server, and a rate-limited upload leaves through an inspected egress.
 
@@ -72,6 +75,8 @@ MAX_SAMPLES = 200_000
 MAX_STREAM_SPEED = 60.0
 
 KINDS = ("ddos", "synflood", "worm", "exfil")
+# When the defenders react unless the scenario says otherwise, as a fraction of the campaign.
+DETECT = {"ddos": 0.58, "synflood": 0.55, "worm": 0.64, "exfil": 0.70}
 ROLES = ("target", "service", "endpoint", "edge", "bot")
 
 
@@ -123,6 +128,7 @@ def validate(raw: Any) -> dict:
     intensity = _num(raw, "intensity", "scenario", minimum=1, exclusive=False, maximum=10)
     capacity = _num(raw, "capacity", "scenario", maximum=1e6)
     defense = _num(raw, "defense", "scenario", minimum=0, exclusive=False, maximum=100)
+    detect = _num(raw, "detect", "scenario", default=DETECT[kind], minimum=0, exclusive=False, maximum=1)
 
     nodes_raw, phases_raw = raw.get("nodes"), raw.get("phases")
     if not isinstance(nodes_raw, list) or not nodes_raw:
@@ -180,6 +186,7 @@ def validate(raw: Any) -> dict:
     return {
         "kind": kind, "duration": duration, "step": step, "seed": seed,
         "scale": scale, "intensity": intensity, "capacity": capacity, "defense": defense,
+        "detect": detect,
         "nodes": nodes, "phases": phases,
     }
 
@@ -202,11 +209,12 @@ SYN_RETRIES = (1.0, 2.0)  # a refused client tries again after these waits
 # phases the GUI shows).
 FLOODS = {
     "ddos": {"per_host": 0.0012, "legit": 6.0, "join": (0.10, 0.20), "surge": (0.58, 0.70, 1.35),
-             "leave": (0.70, 0.86), "detect": 0.58},
+             "leave": (0.70, 0.86)},
     "synflood": {"per_host": 0.00022, "legit": 1.6, "join": (0.12, 0.22), "surge": (0.55, 0.66, 1.18),
-                 "leave": (0.66, 0.84), "detect": 0.55},
+                 "leave": (0.66, 0.84)},
 }
 FILTER_RAMP = 0.14     # the filters reach full strength over this fraction
+REBUILD = 0.22         # an isolated host is back in service after this fraction
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -350,8 +358,8 @@ class Model:
 # Per-asset counters of one sample interval. All are whole numbers, so the
 # order in which partitions are merged cannot change a sum.
 ROW = ("events", "attack", "legit", "served", "failed", "lost", "blocked", "sent", "infections",
-       "active", "infected", "isolated")
-GAUGES = ("active", "infected", "isolated")  # state at the sample time, not a count since the last one
+       "active", "infected", "isolated", "restored")
+GAUGES = ("active", "infected", "isolated", "restored")  # state at the sample time, not a count since the last one
 
 
 class Asset:
@@ -503,11 +511,11 @@ class Edge(Asset):
     def begin(self) -> None:
         model, duration = self.model, self.campaign.duration
         if model.flood:
-            self.engages = duration * (model.flood["detect"] + 0.03 * self.rng.random())
+            self.engages = duration * (self.campaign.sc["detect"] + 0.03 * self.rng.random())
             self.ramp, self.strength = duration * FILTER_RAMP, model.defense
             self.poisson(0.0, model.legit_per_s / len(model.edges), self._customer)
         elif model.kind == "exfil" and self.token == model.egress:
-            self.engages = duration * (0.70 + 0.02 * self.rng.random())
+            self.engages = duration * (self.campaign.sc["detect"] + 0.02 * self.rng.random())
             self.ramp, self.strength = duration * 0.12, model.defense
             self.poisson(0.0, model.legit_per_s, self._customer)
         else:
@@ -618,6 +626,8 @@ class Subnet(Asset):
         self.size = model.hosts[self.token]
         self.infected = bytearray(self.size)
         self.isolated = bytearray(self.size)
+        self.restored = bytearray(self.size)
+        self.fallen = 0  # hosts infected so far, rebuilt or not
         if not self.size:
             return
         # The uplink is 90% busy when every host is infected and scanning.
@@ -638,7 +648,7 @@ class Subnet(Asset):
                 self.rng.shuffle(queue)
                 # The SOC isolates `capacity` real hosts per second over the whole estate.
                 gap = model.weight[self.token] * model.total_hosts / (model.capacity * self.size)
-                self.at(duration * 0.64, lambda now: self._isolate(now, queue[:planned], 0, gap))
+                self.at(duration * self.campaign.sc["detect"], lambda now: self._isolate(now, queue[:planned], 0, gap))
         else:
             share = self.size / model.total_hosts
             self.at(duration * 0.28, lambda now: self.poisson(now, model.chunks_per_s * share * 1.28, self._collect))
@@ -649,20 +659,21 @@ class Subnet(Asset):
         self._infect(now, self.rng.randrange(self.size), foothold=True)
 
     def _infect(self, now: float, host: int, foothold: bool = False) -> None:
-        if self.infected[host] or self.isolated[host]:
+        if self.infected[host] or self.isolated[host] or self.restored[host]:
             return
-        if not self.count["infected"] and not foothold:
+        if not self.fallen and not foothold:
             self.note(now, "warn", "first host compromised from another subnet")
         self.infected[host] = 1
+        self.fallen += 1
         self.count["infected"] += 1
         self.count["active"] += 1
         self.count["infections"] += 1
-        if self.count["infected"] * 2 >= self.size > (self.count["infected"] - 1) * 2 and self.size > 1:
+        if self.fallen * 2 >= self.size > (self.fallen - 1) * 2 and self.size > 1:
             self.note(now, "critical", "half of its hosts are compromised")
         self.at(now + self.rng.expovariate(self.model.scan_rate), lambda when: self._scan(when, host))
 
     def _scan(self, now: float, host: int) -> None:
-        if self.isolated[host]:
+        if self.isolated[host] or self.restored[host]:
             return
         self.at(now + self.rng.expovariate(self.model.scan_rate), lambda when: self._scan(when, host))
         self.count["sent"] += 1
@@ -683,14 +694,28 @@ class Subnet(Asset):
         self.count["isolated"] += 1
         if self.infected[host]:
             self.count["active"] -= 1
+        self.at(now + self.campaign.duration * REBUILD, lambda when: self._restore(when, host))
         if index + 1 < len(queue):
             self.at(now + gap, lambda when: self._isolate(when, queue, index + 1, gap))
 
+    def _restore(self, now: float, host: int) -> None:
+        """A rebuilt host goes back into service, patched against the worm."""
+        if not self.count["restored"]:
+            self.note(now, "success", "rebuilt hosts return to service")
+        self.isolated[host] = 0
+        self.restored[host] = 1
+        self.count["isolated"] -= 1
+        self.count["restored"] += 1
+        if self.infected[host]:
+            self.infected[host] = 0
+            self.count["infected"] -= 1
+
     def _work(self, now: float) -> None:
-        """Someone needs a random workstation; an encrypted one cannot serve."""
+        """Someone needs a random workstation; an encrypted or isolated one cannot serve."""
         self.count["legit"] += 1
         delay = self.enqueue(now, self.unit)
-        if delay is None or self.infected[self.rng.randrange(self.size)]:
+        host = self.rng.randrange(self.size)
+        if delay is None or self.infected[host] or self.isolated[host]:
             self.count["failed"] += 1
         else:
             self.serve(delay)
@@ -716,6 +741,16 @@ class ServerGroup(Asset):
         self.uploading = False
         if self.model.kind == "exfil" and self.token == self.model.files:
             self.at(self.campaign.duration * 0.42, self._upload)
+        if self.model.kind == "worm":
+            self.at(self.campaign.duration * (self.campaign.sc["detect"] + REBUILD), self._restore)
+
+    def _restore(self, now: float) -> None:
+        """The defenders rebuild and patch their share of the infected servers."""
+        rebuilt = round(self.model.defense * self.count["infected"])
+        if rebuilt:
+            self.note(now, "success", "servers restored from backup")
+            self.count["infected"] -= rebuilt
+            self.count["restored"] += rebuilt
 
     def receive(self, now: float, what: str, born: float) -> None:
         self.count["attack"] += 1
@@ -731,9 +766,9 @@ class ServerGroup(Asset):
         if self.role == "target":
             odds = 0.2 if u >= 0.5 else 0.0  # out of reach until credentials are stolen
         if model.kind == "worm":
-            odds *= 1 - model.defense * _smooth((u - 0.64) / 0.12)
-        if self.rng.random() < odds and self.rng.random() * SERVERS >= self.count["infected"]:
-            if not self.count["infected"]:
+            odds *= 1 - model.defense * _smooth((u - self.campaign.sc["detect"]) / 0.12)
+        if self.rng.random() < odds and self.rng.random() * SERVERS >= self.count["infected"] + self.count["restored"]:
+            if not self.count["infected"] and not self.count["restored"]:
                 self.note(now, "critical", "first server compromised")
             self.count["infected"] += 1
             self.count["infections"] += 1
@@ -853,7 +888,8 @@ class Sampler:
         self.availability, self.latency = 100.0, BASE_LATENCY
         self.leaked, self.blocked = 0, 0.0
         self.totals = {"events": 0, "attack_sent": 0, "attack_blocked": 0, "legit_sent": 0,
-                       "legit_served": 0, "legit_failed": 0, "infections": 0}
+                       "legit_served": 0, "legit_failed": 0, "infections": 0, "workstations_infected": 0}
+        self.fallen = 0
 
     def push(self, rows: dict[str, list]) -> dict:
         model, sc, kind = self.model, self.sc, self.model.kind
@@ -902,7 +938,8 @@ class Sampler:
                 weight = sc["scale"] / model.total_hosts
                 attack_load = total(model.endpoints, "infections") * weight / span
                 impact = impact_pct = 100 * compromised / sc["scale"]
-                blocked = 100 * gauge(model.endpoints, "isolated") / sc["scale"]
+                contained = gauge(model.endpoints, "isolated") + gauge(model.endpoints, "restored")
+                blocked = 100 * contained / sc["scale"]
                 target_compromise = named[model.targets[0]]["infected"] / SERVERS
             else:
                 exits = front or [model.files]
@@ -931,6 +968,8 @@ class Sampler:
             totals["events"] += row["events"]
             totals["infections"] += row["infections"]
             totals["attack_blocked"] += row["blocked"]
+            if token in model.endpoints:
+                self.fallen += row["infections"]
             if token in senders:
                 totals["attack_sent"] += row["sent"]
             if token in customers:
@@ -939,7 +978,10 @@ class Sampler:
                 totals["legit_served"] += row["served"]
                 totals["legit_failed"] += row["failed"]
 
-        blocked_total = blocked  # isolated hosts stay isolated
+        if not model.flood:  # in real hosts; infections counts simulated ones, servers included
+            totals["workstations_infected"] = round(self.fallen * sc["scale"] / model.total_hosts)
+
+        blocked_total = blocked  # a worm: every host isolated so far, rebuilt or not
         if kind != "worm":
             sent = totals["attack_sent"]
             blocked_total = 100 * totals["attack_blocked"] / sent if sent else 0.0

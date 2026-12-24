@@ -192,7 +192,8 @@ per-bin delay values in canonical order, and calls `metrics()` on a fresh
 ### 3.6 `sim/attacksim.py` — threat campaigns
 A discrete-event model with the same CLI, planner and worker protocol as
 `netsim.py`. The scenario is `kind`, `duration`, `step`, `seed`, `scale`,
-`intensity`, `capacity`, `defense`, `phases` and `nodes`. One event is a burst
+`intensity`, `capacity`, `defense`, `detect`, `phases` and `nodes`. `detect` is
+when the defenders react, as a fraction of the campaign. One event is a burst
 of traffic or one simulated host, not one packet; `Model` holds the scale
 factors. Only the attacker's and defenders' schedule is scripted:
 
@@ -201,7 +202,9 @@ factors. Only the attacker's and defenders' schedule is scripted:
   clients retry after 1 s and 2 s, so availability (clients that got in at
   last) stays well above the share of attempts accepted.
 - **worm:** each infected host scans for others; isolation removes hosts at a
-  limited rate.
+  limited rate. An isolated host serves nobody. It returns rebuilt and immune
+  after `REBUILD` (22% of the campaign), and `defense` is the share of hosts
+  and servers the defenders reach.
 - **exfil:** hosts fall one by one, stage chunks on the file server, and a
   rate-limited upload leaves through an inspected egress.
 
