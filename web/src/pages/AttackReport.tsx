@@ -9,8 +9,8 @@ import { ReportToolbar } from "../components/ReportHeader";
 import { ASPECT_WORD, SignalHead, aspectFor } from "../components/Signals";
 import { Figure } from "./NetworkReport";
 import {
-  ATTACK_SCENARIOS, attackRunFromMetrics, compact, percent,
-  type AttackConfig, type AttackSample,
+  ATTACK_SCENARIOS, attackRunFromMetrics, compact, hostsInfected, percent, worstSample,
+  type AttackConfig,
 } from "../lib/attack";
 import { formatDuration, formatSpeedup } from "../lib/format";
 import { partitionBreakdown } from "../lib/pdes";
@@ -27,14 +27,6 @@ function configFor(report: AttackReport): AttackConfig {
     capacity: scenario.capacity,
     defense: scenario.defense,
   };
-}
-
-function peakOf(samples: AttackSample[]): AttackSample | null {
-  let peak: AttackSample | null = null;
-  for (const sample of samples) {
-    if (!peak || sample.threat > peak.threat) peak = sample;
-  }
-  return peak;
 }
 
 function impactValue(report: AttackReport): { label: string; value: string } {
@@ -57,10 +49,11 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [report],
   );
-  const peak = run ? peakOf(run.samples) : null;
+  const peak = run ? worstSample(run.samples) : null;
   const breakdown = partitionBreakdown(report.partitions);
   const summary = report.metrics?.summary;
   const impact = impactValue(report);
+  const infected = report.metrics ? hostsInfected(report.metrics) : null;
   const parts = new Map<number, string[]>();
   for (const [node, part] of Object.entries(report.plan.assignment)) {
     parts.set(part, [...(parts.get(part) ?? []), node]);
@@ -102,7 +95,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
         <Figure label={impact.label} value={impact.value} />
         <Figure label="Time over capacity" value={summary ? formatDuration(summary.timeAboveCapacity) : "--"} />
         <Figure label="Recovery" value={summary ? (summary.recoverySeconds === null ? "Not reached" : formatDuration(summary.recoverySeconds)) : "--"} />
-        <Figure label="Traffic blocked" value={summary ? percent(summary.blockedPct) : "--"} />
+        <Figure label={scenario.blockedLabel} value={summary ? percent(summary.blockedPct) : "--"} />
         {report.metrics?.totals && <Figure label="Events simulated" value={report.metrics.totals.events.toLocaleString()} />}
       </dl>
 
@@ -140,7 +133,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
           {report.metrics?.totals && <>
             <div><dt>Attack traffic sent</dt><dd>{compact(report.metrics.totals.attack_sent, 1)}, {compact(report.metrics.totals.attack_blocked, 1)} blocked</dd></div>
             <div><dt>Legitimate requests</dt><dd>{compact(report.metrics.totals.legit_sent, 1)} sent, {compact(report.metrics.totals.legit_served, 1)} served, {compact(report.metrics.totals.legit_failed, 1)} failed</dd></div>
-            <div><dt>Hosts infected</dt><dd>{report.metrics.totals.infections.toLocaleString()}</dd></div>
+            {infected !== null && <div><dt>Hosts infected</dt><dd>{infected.toLocaleString()}</dd></div>}
           </>}
         </dl>
       </Disclosure>

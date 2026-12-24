@@ -211,7 +211,7 @@ export function AttackRuntime({
               { label: "Peak impact", value: run.config.kind === "exfil" ? `${run.summary.peakImpact.toFixed(1)} GB` : `${run.summary.peakImpact.toFixed(0)}${scenario.impactUnit}` },
               { label: "Time over capacity", value: `${run.summary.timeAboveCapacity.toFixed(1)}s` },
               { label: isFlood ? "Peak botnet" : "Peak compromised", value: compact(run.summary.peakCompromised) },
-              { label: "Peak blocking", value: `${run.summary.blockedPct.toFixed(0)}%` },
+              { label: scenario.blockedLabel, value: `${run.summary.blockedPct.toFixed(0)}%` },
               { label: "Recovery from peak", value: run.summary.recoverySeconds === null ? "not reached" : `${run.summary.recoverySeconds.toFixed(1)}s` },
             ]} />
           </section>

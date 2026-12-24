@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
-  attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario,
-  initialAttackLive, normalizeConfig, percent, phaseFor, sampleAt,
-  type AttackSample, type AttackStreamEvent, type AttackSummary,
+  attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario, hostsInfected,
+  initialAttackLive, normalizeConfig, percent, phaseFor, sampleAt, worstSample,
+  type AttackKind, type AttackMetrics, type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
 
 const config = normalizeConfig({ kind: "ddos", seed: 7, duration: 30 });
@@ -139,6 +139,20 @@ describe("attackRun", () => {
     expect(texts(SUMMARY)).toMatch(/Service restored/);
   });
 
+  it("takes the heaviest load as the worst moment while the threat index is at its limit", () => {
+    const saturated = [
+      sample(0), sample(0.5, { loadRatio: 1.5, threat: 100, availability: 60 }),
+      sample(1, { loadRatio: 2.2, threat: 100, availability: 40 }), sample(1.5, { loadRatio: 1.6, threat: 100, availability: 55 }),
+      sample(2), sample(2.5),
+    ];
+    expect(worstSample(saturated)?.t).toBe(1);
+    expect(worstSample([])).toBeNull();
+    const run = attackRun(config, saturated, 0.5, null);
+    expect(run.summary.recoverySeconds).toBe(1);
+    const finished = attackRun(config, saturated, 0.5, run.summary);
+    expect(finished.events.find((event) => event.text.startsWith("Worst moment"))?.t).toBe(1);
+  });
+
   it("keeps the log in time order", () => {
     const times = attackRun(config, FLOOD, 0.5, SUMMARY).events.map((event) => event.t);
     expect(times).toEqual([...times].sort((x, y) => x - y));
@@ -213,6 +227,16 @@ describe("wire scenario and remote metrics", () => {
     expect(run.samples).toEqual(FLOOD);
     expect(run.summary).toBe(SUMMARY);
     expect(run.topology).toEqual(buildTopology(config.seed, config.scale));
+  });
+
+  it("counts infected hosts in real hosts, and none for a flood", () => {
+    const metrics = (kind: AttackKind): AttackMetrics => ({
+      kind, duration: 30, step: 0.5, samples: FLOOD, summary: { ...SUMMARY, peakCompromised: 8920.8 },
+      totals: { events: 3000, attack_sent: 0, attack_blocked: 0, legit_sent: 0, legit_served: 0, legit_failed: 0, infections: 2986 },
+    });
+    expect(hostsInfected(metrics("exfil"))).toBe(8921);
+    expect(hostsInfected(metrics("worm"))).toBe(8921);
+    expect(hostsInfected(metrics("ddos"))).toBeNull();
   });
 
   it("still draws runs stored before samples carried a log", () => {

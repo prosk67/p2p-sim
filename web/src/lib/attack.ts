@@ -31,6 +31,8 @@ export interface AttackScenario {
   attackLabel: string;
   impactLabel: string;
   impactUnit: string;
+  /** What a sample's `blocked` share measures. */
+  blockedLabel: string;
   accent: string;
   defaultScale: number;
   defaultIntensity: number;
@@ -55,6 +57,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     attackLabel: "Flood volume",
     impactLabel: "Packet loss",
     impactUnit: "%",
+    blockedLabel: "Traffic blocked",
     accent: "#ff5a4e",
     defaultScale: 48_000,
     defaultIntensity: 5,
@@ -82,6 +85,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     attackLabel: "SYN rate",
     impactLabel: "Dropped connections",
     impactUnit: "%",
+    blockedLabel: "Traffic blocked",
     accent: "#ffb454",
     defaultScale: 32_000,
     defaultIntensity: 5,
@@ -109,6 +113,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     attackLabel: "New infections / s",
     impactLabel: "Hosts encrypted",
     impactUnit: "%",
+    blockedLabel: "Hosts isolated",
     accent: "#ff4fa3",
     defaultScale: 12_000,
     defaultIntensity: 5,
@@ -136,6 +141,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     attackLabel: "Exfil rate",
     impactLabel: "Data exfiltrated",
     impactUnit: "GB",
+    blockedLabel: "Uploads blocked",
     accent: "#57d5ff",
     defaultScale: 9_000,
     defaultIntensity: 5,
@@ -579,23 +585,42 @@ export function attackRunFromMetrics(config: AttackConfig, metrics: AttackMetric
   return attackRun(config, metrics.samples, metrics.step, metrics.summary);
 }
 
+/**
+ * The worst moment: the highest threat. A heavy flood holds the threat index at
+ * its limit of 100 for a while; the heaviest load then decides. Same rule as
+ * worst_index in attacksim.py.
+ */
+export function worstSample(samples: AttackSample[]): AttackSample | null {
+  let worst: AttackSample | null = null;
+  for (const sample of samples) {
+    if (!worst || sample.threat > worst.threat || (sample.threat === worst.threat && sample.loadRatio > worst.loadRatio)) worst = sample;
+  }
+  return worst;
+}
+
+/**
+ * Real hosts that fell; null for a flood, which infects none. totals.infections
+ * counts simulated hosts, each of which may stand for several real ones.
+ */
+export function hostsInfected(metrics: AttackMetrics): number | null {
+  return metrics.kind === "worm" || metrics.kind === "exfil" ? Math.round(metrics.summary.peakCompromised) : null;
+}
+
 /** The summary of an unfinished campaign, as attacksim.py computes it at the end. */
 function summarize(samples: AttackSample[], step: number, kind: AttackKind): AttackSummary {
-  let peak: AttackSample | null = null;
+  const worst = worstSample(samples);
   const result: AttackSummary = {
     peakThreat: 0, peakLoadRatio: 0, peakImpact: 0, peakCompromised: 0,
     timeAboveCapacity: 0, recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
   };
   for (const sample of samples) {
-    if (!peak || sample.threat > peak.threat) peak = sample;
     result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
     result.peakImpact = Math.max(result.peakImpact, sample.impact);
     result.peakCompromised = Math.max(result.peakCompromised, sample.compromised);
     result.blockedPct = Math.max(result.blockedPct, sample.blocked);
     if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
-  if (!peak) return result;
-  const worst = peak;
+  if (!worst) return result;
   const recovery = samples.find((sample) => sample.t >= worst.t && sample.loadRatio < 0.95 && sample.availability > 99);
   result.peakThreat = worst.threat;
   result.recoverySeconds = recovery ? recovery.t - worst.t : null;
@@ -619,8 +644,8 @@ function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: 
   const firstOver = samples.find((sample) => sample.loadRatio > 1);
   if (firstOver) events.push({ t: firstOver.t, level: "critical", text: `Capacity exceeded: ${firstOver.loadRatio.toFixed(2)}× the limit` });
   // The peak and the recovery are only known once the whole campaign has run.
-  if (finished) {
-    const peak = samples.reduce((best, sample) => (sample.threat > best.threat ? sample : best), samples[0]);
+  const peak = finished ? worstSample(samples) : null;
+  if (peak) {
     if (peak.threat > 0) events.push({ t: peak.t, level: "critical", text: `Worst moment: threat index ${peak.threat.toFixed(0)}` });
     const recovery = samples.find((sample) => sample.t > peak.t && sample.loadRatio < 0.95 && sample.availability > 99);
     if (recovery) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });

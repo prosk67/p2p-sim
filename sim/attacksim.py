@@ -991,24 +991,26 @@ class Sampler:
         return {"load": round(_clamp(load, 0, 2.4), 4), "compromise": round(_clamp(compromise, 0, 1), 4)}
 
 
+def worst_index(samples: list[dict]) -> int:
+    """The worst moment: the highest threat. A heavy flood holds the threat
+    index at its limit of 100 for a while; the heaviest load then decides."""
+    return max(range(len(samples)), key=lambda i: (samples[i]["threat"], samples[i]["loadRatio"]))
+
+
 def summarize(sc: dict, samples: list[dict]) -> dict:
-    peak_threat = 0.0
     peak_load_ratio = 0.0
     peak_impact = 0.0
     peak_compromised = 0.0
     blocked_pct = 0.0
     time_above_capacity = 0.0
-    peak_index = 0
-    for index, sample in enumerate(samples):
-        if sample["threat"] > peak_threat:
-            peak_threat = sample["threat"]
-            peak_index = index
+    for sample in samples:
         peak_load_ratio = max(peak_load_ratio, sample["loadRatio"])
         peak_impact = max(peak_impact, sample["impact"])
         peak_compromised = max(peak_compromised, sample["compromised"])
         blocked_pct = max(blocked_pct, sample["blocked"])
         if sample["loadRatio"] > 1:
             time_above_capacity += sc["step"]
+    peak_index = worst_index(samples)
     peak = samples[peak_index]
     recovery_seconds = None
     for sample in samples[peak_index:]:
@@ -1016,7 +1018,7 @@ def summarize(sc: dict, samples: list[dict]) -> dict:
             recovery_seconds = sample["t"] - peak["t"]
             break
     return {
-        "peakThreat": peak_threat,
+        "peakThreat": peak["threat"],
         "peakLoadRatio": peak_load_ratio,
         "peakImpact": peak_impact,
         "peakCompromised": peak_compromised,

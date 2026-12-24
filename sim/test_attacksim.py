@@ -418,3 +418,15 @@ def test_summary_describes_the_samples():
     assert summary["peakLoadRatio"] == max(sample["loadRatio"] for sample in samples)
     assert summary["recoverySeconds"] is None or summary["recoverySeconds"] >= 0
     assert samples[-1]["events"] == metrics["totals"]["events"]
+
+
+def test_the_worst_moment_of_a_saturated_flood_is_its_heaviest_load():
+    # The threat index stops at 100, so a heavy flood holds it there for a while.
+    metrics = run_replication(_campaign("ddos", capacity=20), 1)["metrics"]
+    samples = metrics["samples"]
+    top = [sample for sample in samples if sample["threat"] == 100]
+    heaviest = max(top, key=lambda sample: sample["loadRatio"])
+    assert len(top) > 10 and heaviest["t"] > top[0]["t"]
+    recovered = next(sample for sample in samples
+                     if sample["t"] >= heaviest["t"] and sample["loadRatio"] < 0.95 and sample["availability"] > 99)
+    assert metrics["summary"]["recoverySeconds"] == recovered["t"] - heaviest["t"]
