@@ -5,6 +5,7 @@ import { AttackMap } from "../AttackMap";
 import { PanelTitle, StatStrip } from "../PagePrimitives";
 import { StateBadge, type BadgeTone } from "../RunBits";
 import { compact, percent, phaseFor, sampleAt, type AttackKind, type AttackNode, type AttackRun, type TargetState } from "../../lib/attack";
+import type { CampaignStage } from "./useCampaign";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
 const targetCopy: Record<TargetState, string> = {
@@ -50,14 +51,24 @@ function latencyText(ms: number): { value: string; unit: string } {
   return { value: Math.round(ms).toLocaleString(), unit: "ms" };
 }
 
+/** "computing": the nodes are simulating a split campaign, which is shown once it is merged. */
+export type RuntimeStage = CampaignStage | "computing";
+
+const stageLabel: Record<RuntimeStage, string> = {
+  idle: "Ready", connecting: "Starting", live: "Live", paused: "Paused", complete: "Complete", error: "Stopped", computing: "Computing",
+};
+
 interface Props {
   run: AttackRun;
   clock: number;
-  playing: boolean;
+  stage: RuntimeStage;
+  replaying: boolean;
   speed: number;
   selectedId: string | null;
-  executionLabel: string;
-  remoteRun: boolean;
+  /** Who simulates this campaign, or did. */
+  source: string;
+  /** False while there is nothing to play: no node, or a split still computing. */
+  canPlay: boolean;
   onSelect: (id: string | null) => void;
   onSeek: (time: number) => void;
   onTogglePlay: () => void;
@@ -67,10 +78,13 @@ interface Props {
 
 /** HUD, map, playback controls and the live posture/summary rail. */
 export function AttackRuntime({
-  run, clock, playing, speed, selectedId, executionLabel, remoteRun,
+  run, clock, stage, replaying, speed, selectedId, source, canPlay,
   onSelect, onSeek, onTogglePlay, onRestart, onSpeed,
 }: Props) {
   const scenario = run.scenario;
+  const simulating = stage === "connecting" || stage === "live";
+  const playing = simulating || replaying;
+  const empty = run.samples.length === 0;
   const sample = sampleAt(run, clock);
   const phase = phaseFor(scenario, clock / run.config.duration);
   const phaseIndex = scenario.phases.findIndex((item) => item.id === phase.id);
@@ -89,7 +103,7 @@ export function AttackRuntime({
   return (
     <>
       <div className="attack-hud">
-        <div className="attack-hud-live"><span className={playing ? "is-live" : ""} />{playing ? "Playing" : clock >= run.config.duration ? "Campaign complete" : "Paused"}<em className="attack-hud-source">{remoteRun ? executionLabel : "Local preview"}</em></div>
+        <div className="attack-hud-live"><span className={simulating || stage === "computing" ? "is-live" : ""} /><strong role="status" className="font-bold">{replaying ? "Replaying" : stageLabel[stage]}</strong><em className="attack-hud-source">{source}{sample.events !== undefined && `, ${sample.events.toLocaleString()} events`}</em></div>
         <div className="attack-hud-title"><strong>{scenario.label}</strong><span>{scenario.codename}</span></div>
         <div className="attack-hud-phase"><span>Phase {phaseIndex + 1} of {scenario.phases.length}</span><strong>{phase.label}</strong></div>
         <div className="attack-hud-clock">{durationText(clock)}</div>
@@ -119,7 +133,7 @@ export function AttackRuntime({
 
           <div className="attack-phase-strip" aria-label="Campaign phases">
             {scenario.phases.map((item, index) => (
-              <button key={item.id} type="button"
+              <button key={item.id} type="button" disabled={empty}
                 className={`attack-phase ${index === phaseIndex ? "is-active" : ""} ${index < phaseIndex ? "is-done" : ""}`}
                 onClick={() => onSeek(item.at * run.config.duration)}>
                 <span className="attack-phase-line" />
@@ -128,12 +142,12 @@ export function AttackRuntime({
             ))}
           </div>
 
-          <div className="attack-playback">
-            <button type="button" className="attack-play" onClick={onTogglePlay} aria-label={playing ? "Pause campaign" : "Play campaign"}>
+          <div className="attack-playback max-sm:flex-wrap">
+            <button type="button" className="attack-play" onClick={onTogglePlay} disabled={!canPlay} aria-label={playing ? "Pause campaign" : empty ? "Run campaign" : "Play campaign"}>
               {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
             </button>
-            <button type="button" className="attack-restart" onClick={onRestart} aria-label="Restart campaign"><RotateCcw size={15} /></button>
-            <input className="attack-scrub" type="range" min={0} max={run.config.duration} step={0.5} value={clock}
+            <button type="button" className="attack-restart" onClick={onRestart} disabled={empty} aria-label="Restart campaign"><RotateCcw size={15} /></button>
+            <input className="attack-scrub max-sm:order-last max-sm:basis-full" type="range" min={0} max={run.config.duration} step={0.5} value={clock} disabled={empty}
               aria-label="Campaign time" onChange={(event) => onSeek(Number(event.target.value))} />
             <strong className="attack-playback-time">{clock.toFixed(1)} / {run.config.duration}s</strong>
             <label className="attack-speed"><span>Speed</span>
@@ -149,7 +163,7 @@ export function AttackRuntime({
             <PanelTitle title="Target posture" action={<StateBadge className="attack-status" tone={targetTone} label={sample.targetState} />} tone="soc" />
             <div className="attack-target">
               <div className={`attack-target-mark tone-${targetTone}`}>{sample.targetState === "secure" ? <CircleCheck size={22} /> : <TriangleAlert size={22} />}</div>
-              <div><strong>DC-CORE</strong><span>{targetCopy[sample.targetState]}</span></div>
+              <div><strong>DC-CORE</strong><span>{empty ? "Nothing has run yet." : targetCopy[sample.targetState]}</span></div>
             </div>
             <div className="attack-threat-big">
               <div className={`attack-threat-value tone-${threat >= 68 ? "bad" : threat >= 42 ? "warn" : "good"}`}>{threat}<small>/100</small></div>
@@ -174,11 +188,11 @@ export function AttackRuntime({
           <section className="attack-log">
             <PanelTitle title="Campaign log" note={`${run.events.filter((event) => event.t <= clock + 0.001).length} events`} tone="soc" />
             {visibleEvents.length === 0 ? (
-              <p className="attack-empty">Campaign armed. Press play to begin.</p>
+              <p className="attack-empty">Nothing has happened yet.</p>
             ) : (
               <ol className="attack-event-list">
                 {visibleEvents.map((event, index) => (
-                  <li key={`${event.t}-${event.text}`}>
+                  <li key={`${event.t}-${event.text}-${index}`}>
                     <button type="button" className={`attack-event level-${event.level}`} onClick={() => onSeek(event.t)}>
                       <span>{event.t.toFixed(1)}s</span>
                       <strong>{event.text}</strong>
@@ -191,7 +205,7 @@ export function AttackRuntime({
           </section>
 
           <section className="attack-rail-summary">
-            <PanelTitle title="Campaign summary" note={`${run.samples.length} samples`} tone="soc" />
+            <PanelTitle title={stage === "complete" ? "Campaign summary" : "So far"} note={`${run.samples.length} samples`} tone="soc" />
             <StatStrip variant="soc" items={[
               { label: "Peak load", value: `${run.summary.peakLoadRatio.toFixed(2)}×` },
               { label: "Peak impact", value: run.config.kind === "exfil" ? `${run.summary.peakImpact.toFixed(1)} GB` : `${run.summary.peakImpact.toFixed(0)}${scenario.impactUnit}` },

@@ -56,7 +56,7 @@ interface Props {
 }
 
 const MODES: Array<{ id: "watch" | "replicate" | "split"; label: string; hint: string }> = [
-  { id: "watch", label: "Watch live", hint: "One node simulates one copy in real time and streams every packet here. Not stored." },
+  { id: "watch", label: "Watch live", hint: "One node simulates one copy in real time and streams every packet here. Its results are kept in Runs." },
   { id: "replicate", label: "Average many copies", hint: "Independent copies, each with its own seed, spread over every node and combined with 95% ranges." },
   { id: "split", label: "Split one copy", hint: "Each node simulates one region of the same copy, in lock-step. The result must equal one node's exactly." },
 ];

@@ -66,6 +66,8 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
     parts.set(part, [...(parts.get(part) ?? []), node]);
   }
   const identical = report.results_identical;
+  // Runs stored before campaigns were simulated have no event totals.
+  const simulated = Boolean(report.metrics?.totals);
   const tone = report.state === "failed" || identical === false ? "danger" : identical === true || report.state === "complete" ? "clear" : "active";
 
   return (
@@ -89,7 +91,8 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
             ? <RunError title={`It stopped${report.failed_node ? ` on ${report.failed_node}` : ""}.`} raw={report.error} fallback="The coordinator reported a partition failure." />
             : identical === true ? <p>The campaign samples merged from every node equal the same campaign computed on one node, sample for sample.</p>
               : identical === false ? <p>The merged samples differ from the one-node run. The first differing sample is at <code>{report.first_difference ?? "an unknown path"}</code>.</p>
-                : <p>Replay it from the seed at any time; the browser model computes the same equations.</p>}
+                : simulated && <p>Every figure comes from simulated events. The same seed and settings give the same campaign again, on any node.</p>}
+          {report.metrics && !simulated && <p>An earlier version computed this run from formulas. Campaigns are now simulated event by event, so the same seed gives different figures today.</p>}
         </div>
       </section>
 
@@ -100,6 +103,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
         <Figure label="Time over capacity" value={summary ? formatDuration(summary.timeAboveCapacity) : "--"} />
         <Figure label="Recovery" value={summary ? (summary.recoverySeconds === null ? "Not reached" : formatDuration(summary.recoverySeconds)) : "--"} />
         <Figure label="Traffic blocked" value={summary ? percent(summary.blockedPct) : "--"} />
+        {report.metrics?.totals && <Figure label="Events simulated" value={report.metrics.totals.events.toLocaleString()} />}
       </dl>
 
       {run && peak && (
@@ -133,6 +137,11 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
           <div><dt>Campaign scale</dt><dd>{compact(report.scenario.scale, 1)}</dd></div>
           <div><dt>Defensive posture</dt><dd>{report.scenario.defense}%</dd></div>
           {report.metrics && <div><dt>Samples merged</dt><dd>{report.metrics.samples.length.toLocaleString()} over {formatDuration(report.metrics.duration)}</dd></div>}
+          {report.metrics?.totals && <>
+            <div><dt>Attack traffic sent</dt><dd>{compact(report.metrics.totals.attack_sent, 1)}, {compact(report.metrics.totals.attack_blocked, 1)} blocked</dd></div>
+            <div><dt>Legitimate requests</dt><dd>{compact(report.metrics.totals.legit_sent, 1)} sent, {compact(report.metrics.totals.legit_served, 1)} served, {compact(report.metrics.totals.legit_failed, 1)} failed</dd></div>
+            <div><dt>Hosts infected</dt><dd>{report.metrics.totals.infections.toLocaleString()}</dd></div>
+          </>}
         </dl>
       </Disclosure>
 

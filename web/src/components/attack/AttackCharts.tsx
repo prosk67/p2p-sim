@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { AxisFrame } from "../charts/AxisFrame";
-import { PanelTitle } from "../PagePrimitives";
-import { compact, sampleAt, type AttackRun } from "../../lib/attack";
+import { EmptyState, PanelTitle } from "../PagePrimitives";
+import { compact, sampleAt, sampleIndexAt, type AttackRun } from "../../lib/attack";
 import { seriesSummary } from "../../lib/chart";
 
 interface Props {
@@ -22,10 +22,7 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
   const summary = impact
     ? `${seriesSummary("Impact", run.samples.map((sample) => sample.impactPct))} ${seriesSummary("Availability", run.samples.map((sample) => sample.availability))}`
     : seriesSummary("Attack load", run.samples.map((sample) => sample.attackLoad));
-  const indexFor = (time: number) => Math.max(
-    0,
-    Math.min(run.samples.length - 1, Math.round((time / run.config.duration) * (run.samples.length - 1))),
-  );
+  const lastT = run.samples[run.samples.length - 1].t;
   const legend = impact ? (
     <>
       <span><i className="is-impact" />impact</span>
@@ -43,7 +40,9 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
     <section className="attack-chart-panel">
       <PanelTitle
         title={impact ? `${run.scenario.impactLabel} & availability` : "Offered load vs capacity"}
-        note={impact ? "How far the estate falls below its service level, and how quickly it recovers." : "Attack traffic and legitimate baseline against the target's design limit."}
+        note={impact ? (run.scenario.id === "synflood"
+          ? "Over the last two seconds. A refused client tries twice more, so most get through late and availability stays high."
+          : "Measured over the last two seconds: damage done, and requests that were served.") : "Measured over the last two seconds, against the limit you set."}
         tone="soc"
         className="attack-chart-title"
       />
@@ -64,10 +63,7 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
         legend={legend}
         caption={<text className="attack-chart-axis" x={pad.left} y={12}>{impact ? `${run.scenario.impactLabel} · availability` : `${run.scenario.attackLabel} · ${run.scenario.unit}`}</text>}
         indexCount={run.samples.length}
-        indexAtX={indexFor}
-        onIndexChange={(index) => {
-          if (index !== null) onSeek(run.samples[index].t);
-        }}
+        indexAtX={(time) => (time > lastT + run.step ? null : sampleIndexAt(run, time))}
         onSeek={onSeek}
       >
         {(geometry, hoverIndex) => {
@@ -75,7 +71,7 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
           const primary = impact ? run.samples.map((sample) => sample.impactPct) : run.samples.map((sample) => sample.attackLoad);
           const secondary = impact ? run.samples.map((sample) => sample.availability) : run.samples.map((sample) => sample.legitLoad);
           const baseline = `${geometry.x(0)},${geometry.y(0)}`;
-          const end = `${geometry.x(run.config.duration)},${geometry.y(0)}`;
+          const end = `${geometry.x(lastT)},${geometry.y(0)}`;
           const area = `M ${baseline} L ${points(primary).replaceAll(" ", " L ")} L ${end} Z`;
           const hovered = hoverIndex === null ? null : run.samples[hoverIndex];
           const xAt = hovered ? geometry.x(hovered.t) : 0;
@@ -95,8 +91,8 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
                 <line className="attack-chart-capacity" x1={geometry.plotLeft} x2={geometry.plotRight} y1={geometry.y(run.config.capacity)} y2={geometry.y(run.config.capacity)} />
                 <text className="attack-chart-capacity-label" x={geometry.plotRight} y={geometry.y(run.config.capacity) - 6} textAnchor="end">capacity</text>
               </>}
-              {run.events.map((event) => (
-                <line key={`ev-${event.t}-${event.text}`} className={`attack-chart-event event-${event.level}`}
+              {run.events.filter((event) => event.level === "critical" || event.level === "success").map((event, index) => (
+                <line key={`ev-${index}`} className={`attack-chart-event event-${event.level}`}
                   x1={geometry.x(event.t)} x2={geometry.x(event.t)} y1={geometry.plotTop} y2={geometry.plotBottom} />
               ))}
               <line className="attack-chart-now" x1={geometry.x(clock)} x2={geometry.x(clock)} y1={geometry.plotTop} y2={geometry.plotBottom} />
@@ -120,6 +116,9 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
 }
 
 export function AttackCharts(props: Props) {
+  if (props.run.samples.length === 0) {
+    return <EmptyState title="No measurements yet"><span>The charts fill in as the nodes simulate the campaign.</span></EmptyState>;
+  }
   return (
     <div className="attack-charts">
       <AttackChart {...props} variant="load" />

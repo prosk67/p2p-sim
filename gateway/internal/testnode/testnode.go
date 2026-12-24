@@ -187,7 +187,7 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 		n.pdesPlan(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/attackrun":
 		n.attackrun(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/netstream":
+	case r.Method == http.MethodPost && (r.URL.Path == "/netstream" || r.URL.Path == "/attackstream"):
 		n.netstream(w, r)
 	default:
 		write(w, 404, map[string]string{"error": "not found"})
@@ -419,14 +419,14 @@ func (n *Node) attackrun(w http.ResponseWriter, r *http.Request) {
 		"base_seed": seed, "parts": parts})
 }
 
-// netstream echoes the request body back as one event, then finishes.
+// netstream echoes the path and request body back as one event, then finishes.
 func (n *Node) netstream(w http.ResponseWriter, r *http.Request) {
 	var req map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["scenario"] == nil {
 		write(w, 400, map[string]string{"error": "body must be {scenario, speed, seed?}"})
 		return
 	}
-	echo, _ := json.Marshal(map[string]any{"type": "meta", "request": req})
+	echo, _ := json.Marshal(map[string]any{"type": "meta", "path": r.URL.Path, "request": req})
 	w.Header().Set("Content-Type", "text/event-stream")
 	fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"done\"}\n\n", echo)
 }

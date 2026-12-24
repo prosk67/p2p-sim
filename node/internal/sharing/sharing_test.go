@@ -80,6 +80,7 @@ func TestGate(t *testing.T) {
 		{"POST", "/task", nil, http.StatusLocked},
 		{"POST", "/run", nil, http.StatusLocked},
 		{"POST", "/netstream", nil, http.StatusLocked},
+		{"POST", "/attackstream", nil, http.StatusLocked},
 		{"GET", "/stream", nil, http.StatusLocked},
 		{"POST", "/pdes/run-1/open", nil, http.StatusLocked},
 		{"POST", "/attack/run-1/open", nil, http.StatusLocked},

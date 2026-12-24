@@ -144,7 +144,8 @@ func startsWork(r *http.Request) bool {
 		return true
 	case r.Method != http.MethodPost:
 		return false
-	case p == "/task", p == "/run", p == "/netrun", p == "/netstream", p == "/pdesrun", p == "/attackrun":
+	case p == "/task", p == "/run", p == "/netrun", p == "/netstream", p == "/pdesrun", p == "/attackrun",
+		p == "/attackstream":
 		return true
 	case (strings.HasPrefix(p, "/pdes/") || strings.HasPrefix(p, "/attack/")) && strings.HasSuffix(p, "/open"):
 		return true

@@ -5,11 +5,13 @@ import { clampPercent, formatBytes, formatRate, loadTone, sparklinePoints, type 
 const SPARK_WIDTH = 72;
 const SPARK_HEIGHT = 20;
 
-function Meter({ label, percent, tone, children, title }: {
+function Meter({ label, percent, tone, children, aside, title }: {
   label: string;
   percent: number | null;
   tone?: LoadTone;
   children: ReactNode;
+  /** Drawn at the right end of the reading's line, such as a sparkline. */
+  aside?: ReactNode;
   title?: string;
 }) {
   const filled = percent === null ? 0 : clampPercent(percent);
@@ -27,7 +29,10 @@ function Meter({ label, percent, tone, children, title }: {
         >
           <i style={{ width: `${filled}%` }} />
         </span>
-        <span className="usage-value">{children}</span>
+        <span className="usage-value flex min-h-5 items-center justify-between gap-2">
+          <span className="min-w-0">{children}</span>
+          {aside}
+        </span>
       </dd>
     </div>
   );
@@ -55,14 +60,15 @@ export function NodeResources({ usage, cpuHistory }: { usage: Usage; cpuHistory:
       <Meter
         label="CPU"
         percent={cpu ? cpu.percent : null}
-        title={cpu ? `Averaged over the last 2 seconds. docker stats shows this as ${(cpu.cores_used * 100).toFixed(0)}% (100% = one core)` : "Waiting for the node's second reading"}
-      >
-        {cpu ? <><strong>{cpu.cores_used.toFixed(2)} cores</strong>, {cpu.percent.toFixed(0)}% of {cpu.cores}</> : "--"}
-        {cpuHistory.length > 1 && (
-          <svg className="usage-spark" viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`} width={SPARK_WIDTH} height={SPARK_HEIGHT} role="img" aria-label="CPU over the last two minutes, scaled to its own peak">
-            <polyline points={sparklinePoints(cpuHistory, SPARK_WIDTH, SPARK_HEIGHT)} />
+        aside={cpuHistory.length > 1 && (
+          <svg className="usage-spark mt-0 shrink-0 rounded-[3px] bg-[var(--wash)]" viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`} width={SPARK_WIDTH} height={SPARK_HEIGHT} role="img" aria-label="CPU over the last two minutes, scaled to its own peak">
+            <line x1={0} x2={SPARK_WIDTH} y1={SPARK_HEIGHT - 0.5} y2={SPARK_HEIGHT - 0.5} stroke="var(--rule-strong)" strokeWidth={1} />
+            <polyline transform="translate(0 2)" points={sparklinePoints(cpuHistory, SPARK_WIDTH, SPARK_HEIGHT - 5)} />
           </svg>
         )}
+        title={cpu ? `Averaged over the last 2 seconds. docker stats shows this as ${(cpu.cores_used * 100).toFixed(0)}% (100% = one core)` : "Waiting for the node's second reading"}
+      >
+        {cpu ? <><strong>{cpu.percent.toFixed(0)}%</strong> of {cpu.cores} cores</> : "--"}
       </Meter>
 
       <Meter label="Memory" percent={memoryPercent} title="Used / limit, not counting reclaimable file cache">

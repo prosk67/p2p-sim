@@ -331,26 +331,32 @@ func TestLiveStreamRelay(t *testing.T) {
 	}
 }
 
-func TestNetStreamRelay(t *testing.T) {
+func TestScenarioStreamRelays(t *testing.T) {
 	e := setup(t, "", bundle)
 	srv := httptest.NewServer(e.handler)
 	defer srv.Close()
-	resp, err := http.Post(srv.URL+"/api/netstream", "application/json",
-		strings.NewReader(`{"node":"node-3","scenario":{"duration":30},"speed":2,"seed":4}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), `"speed":2`) || !strings.Contains(string(body), `"duration":30`) ||
-		strings.Contains(string(body), `"node"`) {
-		t.Fatalf("got %d %s; want the node to receive {scenario, speed, seed} only", resp.StatusCode, body)
-	}
-	if rec := e.do("POST", "/api/netstream", `{"node":"node-9","scenario":{},"speed":1}`); rec.Code != 400 {
-		t.Fatalf("unknown node: %d", rec.Code)
-	}
-	if rec := e.do("POST", "/api/netstream", `{"node":"node-1","speed":1}`); rec.Code != 400 {
-		t.Fatalf("missing scenario passes through the node's 400, got %d", rec.Code)
+	for _, path := range []string{"/netstream", "/attackstream"} {
+		resp, err := http.Post(srv.URL+"/api"+path, "application/json",
+			strings.NewReader(`{"node":"node-3","scenario":{"duration":30},"speed":2,"seed":4,"start":6}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || strings.Contains(string(body), `"node"`) {
+			t.Fatalf("%s: got %d %s; want the node to receive {scenario, speed, seed, start} only", path, resp.StatusCode, body)
+		}
+		for _, want := range []string{`"path":"` + path + `"`, `"speed":2`, `"duration":30`, `"seed":4`, `"start":6`} {
+			if !strings.Contains(string(body), want) {
+				t.Fatalf("%s: %s is missing from %s", path, want, body)
+			}
+		}
+		if rec := e.do("POST", "/api"+path, `{"node":"node-9","scenario":{},"speed":1}`); rec.Code != 400 {
+			t.Fatalf("%s: unknown node: %d", path, rec.Code)
+		}
+		if rec := e.do("POST", "/api"+path, `{"node":"node-1","speed":1}`); rec.Code != 400 {
+			t.Fatalf("%s: missing scenario passes through the node's 400, got %d", path, rec.Code)
+		}
 	}
 }
 

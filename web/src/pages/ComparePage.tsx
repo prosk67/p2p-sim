@@ -7,7 +7,7 @@ import { StateBadge } from "../components/RunBits";
 import { LineBullet } from "../components/Signals";
 import { getBaseline } from "../lib/baseline";
 import { runHref } from "../lib/routes";
-import { KIND_LABEL, runHeadline, runKind, runTitle } from "../lib/runs";
+import { runHeadline, runKind, runLabel, runTitle } from "../lib/runs";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 
 /** One comparable value per run; `null` means it does not apply to that run. */
@@ -26,7 +26,7 @@ const fixed = (value: number | null | undefined, digits = 3) =>
 const isQueue = (run: RunRecord) => runKind(run) === "queue";
 
 const INPUTS: Row[] = [
-  { label: "Kind", value: (run) => KIND_LABEL[runKind(run)] },
+  { label: "Kind", value: runLabel },
   { label: "Node in charge", value: (run) => run.coordinator },
   { label: "Base seed", value: (run) => run.params.base_seed },
   { label: "Runs", value: (run) => (runKind(run) === "pdes" || runKind(run) === "attack" ? null : run.params.replications) },

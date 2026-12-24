@@ -154,7 +154,8 @@ The gateway never simulates. It is a typed client (`nodeclient`) in front of one
 | `GET /api/runs/{id}/status` | `runStatus` → `runs.Manager.Status` | `Status` | `GET /status?batch_id=` | handler chain (below) |
 | `GET /api/runs/{id}/report` | `runReport` → `runs.Manager.Report` | `Report` | `GET /report?batch_id=` | handler chain (below) |
 | `GET /api/stream` | `stream` → `relaySSE` | `OpenStream` | `GET /stream` | `api.StreamHandler` → `sim.Streamer.Stream` |
-| `POST /api/netstream` | `netStream` → `relaySSE` | `OpenNetStream` | `POST /netstream` | `api.NetworkHandler` → `sim.Network.Stream` |
+| `POST /api/netstream` | `scenarioStream` → `relaySSE` | `OpenNetStream` | `POST /netstream` | `api.NetworkHandler` → `sim.Network.Stream` |
+| `POST /api/attackstream` | same | `OpenAttackStream` | `POST /attackstream` | `api.AttackStreamHandler` → `sim.Network.Stream` |
 
 ### The node's handler chain
 
@@ -165,6 +166,7 @@ guard.Handler                      host / cross-site / token checks
  └ ServeMux
     ├ GET /resources              resources.Sampler.Snapshot
     ├ GET /stream                 api.StreamHandler
+    ├ POST /attackstream          api.AttackStreamHandler
     └ /  attack pdes.Handler      /attack/*, /attackrun
          └ pdes.Handler            /pdes/*, /pdesrun
             └ api.NetworkHandler   /netrun, /netstream
@@ -240,7 +242,7 @@ Every window costs a round trip to every partition, so few packets per window me
 - Packets move through `packet` → `_route_packet` → (`_traverse_link` → `_receive_arrival`)*. `compute_routes` reruns on every failure and recovery, and every partition applies every failure event, so routing tables match without any messages.
 - `finish` returns `metrics()` and `partition_state()` (raw unrounded counters for the merge).
 
-The safety rule: a record made in window `[T0, T0+L)` arrives at or after `T0+L`, so it is never in the receiver's past. `attacksim.py` reuses the same protocol, but its campaign state is global, so `outbound` is always empty and only token telemetry is split.
+The safety rule: a record made in window `[T0, T0+L)` arrives at or after `T0+L`, so it is never in the receiver's past. `attacksim.py` uses the same protocol: its assets take at least one `step` to reach each other, so `step` is `L`, and its records are traffic bursts, scans and data chunks.
 
 ### Network lab outside PDES
 
@@ -270,9 +272,9 @@ Every page reaches the backend through one interface, `ApiClient` in `web/src/ap
 | `usePool` (run pages) | `getCluster` | `GET /api/cluster` | polled for the pool board |
 | `LaunchPage` | `getConfig`, `getCluster`, `getRun` (resubmit), `createRun` via `lib/resubmit.ts` `startRun` | `/api/config`, `/api/cluster`, `POST /api/runs` | `lib/validation.ts`; retries another node on 409 |
 | `NetworkPage` + `NetworkRunPanel` | `getConfig`, `getCluster`, `createNetworkRun`, `planPDES`, `createPDESRun` | `POST /api/runs`, `POST /api/pdes/plan` | `TopologyCanvas`, `lib/network.ts`, `lib/pdes.ts` `splitOutlook` |
-| `NetworkPlayer` | `openNetworkTraffic` | `POST /api/netstream` | packet animation on the topology |
+| `NetworkPlayer` | `openNetworkTraffic` | `POST /api/netstream` | packet animation on the topology, then the finished copy's totals |
 | `TrafficPage` | `openTraffic` | `GET /api/stream` | `lib/traffic.ts`, `LineChart` |
-| `AttackPage` | `planAttack`, `createAttackRun`, `getStatus`, `getReport` (polled every 1.2 s) | `/api/attack/plan`, `POST /api/runs`, status / report | `lib/attack.ts` (local model), `AttackMap` |
+| `AttackPage` + `useCampaign` | `openAttackStream`, `planAttack`, `createAttackRun`, `getStatus`, `getReport` (polled every 1.2 s) | `POST /api/attackstream`, `/api/attack/plan`, `POST /api/runs`, status / report | `lib/attack.ts` `applyAttackEvents`, `AttackMap` |
 | `LivePage` | `getRun`, `getStatus`, `getReport`, `getCluster`, `createPDESRun` / `createAttackRun` | `/api/runs/{id}*` | `lib/resubmit.ts`, `lib/pdes.ts` `partitionBreakdown`, `PartitionMap` |
 | `ReportPage` | `getRun`, `getReport` | `/api/runs/{id}`, `/report` | branches to `NetworkReport`, `PDESReport`, `AttackReport` |
 
@@ -285,7 +287,12 @@ Every page reaches the backend through one interface, `ApiClient` in `web/src/ap
 
 ### The attack page's two paths
 
-`lib/attack.ts` implements the same campaign equations as `sim/attacksim.py`. `AttackPage` can build the run in the browser (`buildAttackRun`) or send `buildAttackScenario(config)` to a node. When a node result returns, `attackRunFromMetrics` rebuilds the same presentation model from it. If the remote run fails, the page falls back to the local model, so the lab still works without a cluster.
+The browser has no campaign model; `lib/attack.ts` only lays out the map and holds samples a node simulated.
+
+- **One node, live:** `useCampaign` opens `/api/attackstream` and appends each `sample`. Pause closes the stream, which stops the node's simulator. Resume, a speed change or a seek past the last sample opens it again with the same seed and a `start`; samples already held are skipped. The page also stores the seed with `createAttackRun(…, parts 1)`, whose samples are the same.
+- **Split across nodes:** `createAttackRun` with several parts, polled, then `attackRunFromMetrics` plays the merged samples.
+
+A failure is shown as an error; nothing stands in for the missing samples.
 
 ## Security and resource-usage touchpoints
 
@@ -368,7 +375,7 @@ The functions that carry the interactions above, with who calls each one and wha
 | `sim.SimRunner.Run` | `node/internal/sim/runner.go` | `Executor.Execute` | `ExecCommandRunner.Run` + `ParseOutput` (M/M/1) or `runNetwork` |
 | `sim.SimRunner.runNetwork` | `node/internal/sim/runner.go` | `SimRunner.Run` | `ExecCommandRunner.RunInput` → `netsim.py --seed` |
 | `sim.Network.Validate / Plan / Merge` | `node/internal/sim/network.go` | `netbatch.Start`, `pdes.Manager` (as `Planner`) | `netsim.py` or `attacksim.py` with `--validate`, `--plan`, `--merge` |
-| `sim.Network.Stream` | `node/internal/sim/network.go` | `POST /netstream` | `netsim.py --stream`, `pipeLines` |
+| `sim.Network.Stream` | `node/internal/sim/network.go` | `POST /netstream`, `/attackstream` | `netsim.py` or `attacksim.py` with `--stream`, `pipeLines` |
 | `sim.Streamer.Stream` | `node/internal/sim/stream.go` | `api.StreamHandler` | `simulate.py --stream`, `pipeLines` |
 | `resources.Sampler.Run` | `node/internal/resources/resources.go` | `main.run` (goroutine) | `sample` → `read` → `cgroup` / `procStat` / `meminfo` / `netDev`; `coresUsed` |
 
@@ -401,7 +408,7 @@ The functions that carry the interactions above, with who calls each one and wha
 | `runs.Manager.pollOnce` | `gateway/internal/runs/runs.go` | `trackLoop` | `liveStatus`, `markLost`, `finish`, `store.Update` |
 | `runs.Manager.finish` | `gateway/internal/runs/runs.go` | `pollOnce` | `liveReport` (3 tries), `store.Update` |
 | `runs.Manager.Status / Report` | `gateway/internal/runs/runs.go` | `runStatus`, `runReport` | `store.Get`, `liveStatus` / `liveReport`, `withStale`, `markLost`, `track` |
-| `server.stream / netStream` | `gateway/internal/server/server.go` | `GET /api/stream`, `POST /api/netstream` | `PeerSource.Lookup`, `nodeclient.OpenStream/OpenNetStream`, `relaySSE` |
+| `server.stream / scenarioStream` | `gateway/internal/server/server.go` | `GET /api/stream`, `POST /api/netstream`, `/api/attackstream` | `PeerSource.Lookup`, `nodeclient.OpenStream/OpenNetStream/OpenAttackStream`, `relaySSE` |
 | `nodeclient.doTimeoutLimit` | `gateway/internal/nodeclient/nodeclient.go` | every typed method | `authorize`, `http.Client.Do`, `classify`, size cap |
 
 ### Python simulators
@@ -417,4 +424,4 @@ The functions that carry the interactions above, with who calls each one and wha
 | `Network.packet` | `sim/netsim.py` | `Network.source` via `_launch` | `_route_packet` → `_traverse_link` → `_receive_arrival` |
 | `compute_routes` | `sim/netsim.py` | `Network`, `Network.failures` | — (shortest path by `delay + 1/bandwidth`) |
 | `merge_partition_states` | `sim/netsim.py` | `main --merge` | a fresh `Network` + `metrics` |
-| `Campaign`, `PartitionWorker` | `sim/attacksim.py` | `_partition_protocol`, `run_replication` | `_flood_profile`, `_handshake_profile`, `_exfil_profile`, `summarize` |
+| `Campaign`, `PartitionWorker` | `sim/attacksim.py` | `_partition_protocol`, `run_replication`, `stream_campaign` | the assets (`BotCluster`, `Edge`, `FloodVictim`, `Subnet`, `ServerGroup`), `Sampler`, `summarize` |

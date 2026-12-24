@@ -83,5 +83,5 @@ It stops the stack only if `up.sh` started it, and it never removes the `gateway
 
 ## Scope notes
 
-- Attack campaigns (`#/new/attack`) are not in the feature map. Earlier work driving attack simulation was stopped by a safety classifier. Ask the user before driving it.
+- Attack campaigns (`#/new/attack`) are described in `features/attack-campaign.md`. Earlier work driving attack simulation was stopped by a safety classifier. Ask the user before driving it.
 - Verification runs add rows to the shared run history in the `gateway-data` volume.

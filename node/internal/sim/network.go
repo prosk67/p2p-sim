@@ -213,6 +213,17 @@ func CheckStreamLength(scenario []byte, speed, start float64) error {
 	return nil
 }
 
+// MaxAttackStreamSpeed mirrors attacksim.py's MAX_STREAM_SPEED.
+const MaxAttackStreamSpeed = 60.0
+
+// CheckAttackStreamSpeed rejects a campaign speed one node could not keep up with.
+func CheckAttackStreamSpeed(_ Summary, speed float64) error {
+	if !(speed > 0) || speed > MaxAttackStreamSpeed {
+		return &ScenarioError{Msg: fmt.Sprintf("speed must be above 0 and at most %.0f", MaxAttackStreamSpeed)}
+	}
+	return nil
+}
+
 // CheckStreamRate rejects playback that would exceed the packet-rate cap.
 func CheckStreamRate(s Summary, speed float64) error {
 	if !(speed > 0) || math.IsInf(speed, 0) {

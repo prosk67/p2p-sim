@@ -13,6 +13,7 @@ import {
   SAMPLES, toWire, type Flow, type FlowPattern, type GridOptions, type Scenario,
 } from "../lib/network";
 import { loadSavedNetwork, saveNetworkScenario } from "../lib/networkStorage";
+import { runHref } from "../lib/routes";
 import { isUsable, keepOrPrefer, pickerNodes, usableIds, type PickerNode } from "../lib/sharing";
 import { readPool } from "../components/usePool";
 import { Button } from "@/components/ui/button";
@@ -131,6 +132,8 @@ export function NetworkPage({ scenario: mockScenario, focus, sample: sampleId, i
   const [runMode, setRunMode] = useState<"watch" | "replicate" | "split">("watch");
   const [notice, setNotice] = useState<{ kind: "error" | "info"; text: string; at?: "pdes" } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  /** The run in the history that holds the watched copy's results. */
+  const [watched, setWatched] = useState<{ key: string; runId: string | null; error: string | null } | null>(null);
   const [openFlow, setOpenFlow] = useState<string | null>(null);
   // Flow and failure lists start collapsed behind their counts; adding one opens its list.
   const [flowsOpen, setFlowsOpen] = useState(false);
@@ -242,6 +245,27 @@ export function NetworkPage({ scenario: mockScenario, focus, sample: sampleId, i
     setNotice(null);
     setView("live");
     setRunMode("watch");
+    void keepWatched();
+  };
+
+  /**
+   * Stores the copy being watched. The stream is paced for the eye and ends with
+   * the page, so the same seed also runs at full speed as a stored run. Watching
+   * the same copy again does not store it twice.
+   */
+  const keepWatched = async () => {
+    const key = JSON.stringify([toWire(sc), seed]);
+    if (watched?.key === key && !watched.error) return;
+    setWatched({ key, runId: null, error: null });
+    const settle = (result: { runId: string | null; error: string | null }) =>
+      setWatched((current) => (current?.key === key ? { key, ...result } : current));
+    try {
+      const created = await api.createPDESRun(liveNode, toWire(sc), 1, seed, false);
+      settle({ runId: created.run_id, error: null });
+    } catch (cause) {
+      const busy = cause instanceof ApiError && cause.status === 409;
+      settle({ runId: null, error: busy ? `${liveNode} is already coordinating a run.` : cause instanceof Error ? cause.message : "The run could not be started." });
+    }
   };
 
   const runCluster = async () => {
@@ -414,6 +438,9 @@ export function NetworkPage({ scenario: mockScenario, focus, sample: sampleId, i
       {view === "live" ? (
         <div className="net-live-wrap">
           <NetworkPlayer api={api} scenario={sc} copies={[{ label: `Seed ${seed}`, seed }]} autoPlay defaultNode={liveNode}
+            kept={watched?.error
+              ? <Notice kind="info">This copy is not being kept in Runs: {watched.error}</Notice>
+              : watched?.runId && <p className="net-help">This copy's results are kept in Runs. <a className="text-link" href={runHref(watched.runId, "results")}>Open the results</a></p>}
             leading={<Button type="button" variant="outline" onClick={() => { setView("edit"); setRunMode("watch"); }}><ArrowLeft size={14} aria-hidden="true" />Back to the editor</Button>} />
         </div>
       ) : (

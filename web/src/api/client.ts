@@ -12,7 +12,7 @@ import type {
   RunRecord,
 } from "./types";
 import type { NetStreamEvent, Scenario } from "../lib/network";
-import type { AttackScenarioWire } from "../lib/attack";
+import type { AttackScenarioWire, AttackStreamEvent } from "../lib/attack";
 import { createSseParser, type TrafficEvent, type TrafficParams } from "../lib/traffic";
 import { normalizeRecord, normalizeReport, normalizeRunList } from "../lib/records";
 import { MockApiClient } from "./mock/MockApiClient";
@@ -43,6 +43,8 @@ export interface ApiClient {
   createAttackRun(coordinator: string, scenario: AttackScenarioWire, parts: number, baseSeed: number, baseline: boolean): Promise<RunCreated>;
   /** Streams one live run of a network scenario on node. Returns a function that stops it. */
   openNetworkTraffic(node: string, scenario: Scenario, speed: number, seed: number, start: number, onEvent: (event: NetStreamEvent) => void): () => void;
+  /** Streams one attack campaign as node simulates it. Returns a function that stops the simulation. */
+  openAttackStream(node: string, scenario: AttackScenarioWire, speed: number, seed: number, start: number, onEvent: (event: AttackStreamEvent) => void): () => void;
 }
 
 export class ApiError extends Error {
@@ -167,10 +169,17 @@ export class HttpApiClient implements ApiClient {
   openNetworkTraffic(node: string, scenario: Scenario, speed: number, seed: number, start: number, onEvent: (event: NetStreamEvent) => void) {
     return readEventStream<NetStreamEvent>("/api/netstream", JSON.stringify({ node, scenario, speed, seed, start }), onEvent);
   }
+
+  openAttackStream(node: string, scenario: AttackScenarioWire, speed: number, seed: number, start: number, onEvent: (event: AttackStreamEvent) => void) {
+    return readEventStream<AttackStreamEvent>("/api/attackstream", JSON.stringify({ node, scenario, speed, seed, start }), onEvent);
+  }
 }
 
-/** Reads a Server-Sent Events response with fetch, so error bodies keep their message. */
-function readEventStream<E>(url: string, body: string | undefined, onEvent: (event: E | { type: "error"; message: string }) => void): () => void {
+/**
+ * Reads a Server-Sent Events response with fetch, so error bodies keep their
+ * message. A stream that ends without a "done" or "error" event is an error.
+ */
+function readEventStream<E extends { type: string }>(url: string, body: string | undefined, onEvent: (event: E | { type: "error"; message: string }) => void): () => void {
   const controller = new AbortController();
   const fail = (message: string) => onEvent({ type: "error", message });
   void (async () => {
@@ -190,19 +199,25 @@ function readEventStream<E>(url: string, body: string | undefined, onEvent: (eve
         fail(message);
         return;
       }
+      let ended = false;
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       const push = createSseParser((data) => {
+        let event: E;
         try {
-          onEvent(JSON.parse(data) as E);
+          event = JSON.parse(data) as E;
         } catch {
           fail("The node sent an unreadable event.");
+          return;
         }
+        ended ||= event.type === "done" || event.type === "error";
+        onEvent(event);
       });
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         push(value);
       }
+      if (!ended && !controller.signal.aborted) fail("The node stopped before the simulation finished.");
     } catch (cause) {
       if (!controller.signal.aborted) fail(cause instanceof Error ? cause.message : "The stream was interrupted.");
     }

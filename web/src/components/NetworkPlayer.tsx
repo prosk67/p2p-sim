@@ -1,6 +1,7 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api/client";
+import type { PDESMetrics } from "../api/types";
 import { applyNetEvents, flowSlot, initialLive, playbackBlocker, playbackSpeeds, toWire, type NetLiveState, type NetStreamEvent, type Scenario } from "../lib/network";
 import { EmptyState, Notice } from "./PagePrimitives";
 import { StateBadge, type BadgeTone } from "./RunBits";
@@ -31,6 +32,8 @@ interface Props {
   defaultNode?: string;
   /** Extra controls rendered at the start of the control bar (e.g. "Back to editor"). */
   leading?: React.ReactNode;
+  /** Where this copy's results are kept, shown above the board. */
+  kept?: React.ReactNode;
 }
 
 /**
@@ -52,7 +55,20 @@ export function NetworkPlayer(props: Props) {
   return <Player {...props} />;
 }
 
-function Player({ api, scenario, copies, autoPlay = false, defaultNode, leading }: Props) {
+/** The finished copy's totals, as the node measured them over the whole run. */
+function PlayerResults({ metrics: { totals } }: { metrics: PDESMetrics }) {
+  const show = (value: number | null | undefined, scale: number, digits: number) => (value == null ? "--" : (value * scale).toFixed(digits));
+  return (
+    <dl className="figures" aria-label="Results of this copy">
+      <div><dt>Delivered</dt><dd>{show(totals.throughput, 1, 1)}<small> pkt/s</small></dd></div>
+      <div><dt>Mean delay</dt><dd>{show(totals.mean_delay, 1000, 0)}<small> ms</small></dd></div>
+      <div><dt>Packets lost</dt><dd>{show(totals.loss_rate, 100, 2)}<small> %</small></dd></div>
+      <div><dt>Packets sent</dt><dd>{(totals.sent ?? 0).toLocaleString()}</dd></div>
+    </dl>
+  );
+}
+
+function Player({ api, scenario, copies, autoPlay = false, defaultNode, leading, kept }: Props) {
   const speeds = playbackSpeeds(scenario);
   const [pool, setPool] = useState<PickerNode[]>([]);
   const [node, setNode] = useState(defaultNode ?? "");
@@ -169,6 +185,8 @@ function Player({ api, scenario, copies, autoPlay = false, defaultNode, leading 
           </NativeSelect></label>
       </div>
       {live.error && <Notice kind="error">{live.error}</Notice>}
+      {kept}
+      {live.metrics && <PlayerResults metrics={live.metrics} />}
 
       <div className="player-layout">
         <div className="board net-board player-board">

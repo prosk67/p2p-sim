@@ -1,5 +1,7 @@
 // Network scenarios (sim/netsim.py) and the live network stream.
 
+import type { PDESMetrics } from "../api/types";
+
 export type NodeKind = "host" | "router";
 
 export interface NetNode {
@@ -653,7 +655,7 @@ export type NetStreamEvent =
   | { type: "drop"; t: number; pkt: number; flow: string; at: string; reason: string }
   | { type: "failure"; t: number; target: string; action: "down" | "up"; routes: Record<string, string[]> }
   | { type: "stats"; t: number; links: Record<string, { util: number; queue: number }>; routers: Record<string, { util: number; queue: number }>; flows: Record<string, FlowLive> }
-  | { type: "done"; t: number; metrics: unknown }
+  | { type: "done"; t: number; metrics: PDESMetrics }
   | { type: "error"; message: string };
 
 export interface MovingPacket { pkt: number; flow: string; from: string; to: string; start: number }
@@ -672,12 +674,14 @@ export interface NetLiveState {
   throughput: Array<{ t: number; v: number }>;
   feed: string[];
   done: boolean;
+  /** The whole copy's results, once the node has finished it. */
+  metrics: PDESMetrics | null;
   error: string | null;
 }
 
 export const initialLive: NetLiveState = {
   meta: null, clock: 0, moving: [], drops: [], links: {}, routers: {}, flows: {}, down: [], routes: {},
-  throughput: [], feed: [], done: false, error: null,
+  throughput: [], feed: [], done: false, metrics: null, error: null,
 };
 
 export const HOP_MS = 450;
@@ -743,6 +747,7 @@ export function applyNetEvents(state: NetLiveState, events: NetStreamEvent[], no
       }
       case "done":
         s.done = true;
+        s.metrics = e.metrics;
         s.clock = e.t;
         log(e.t, "run finished");
         break;

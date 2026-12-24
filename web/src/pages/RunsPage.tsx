@@ -7,7 +7,7 @@ import { RunLedger } from "../components/RunLedger";
 import { compareHref, getBaseline, setBaseline } from "../lib/baseline";
 import { startPolling } from "../lib/poll";
 import { NEW_RUN_HREF } from "../lib/routes";
-import { KIND_LABEL, runKind, type RunKind } from "../lib/runs";
+import { KIND_LABEL, runKind, runLabel, type RunKind } from "../lib/runs";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -110,7 +110,7 @@ export function RunsPage({ scenario, filterState }: { scenario: MockScenario; fi
           lead={(run) => (
             <label className="run-line-pick">
               <Checkbox checked={picked.includes(run.run_id)} onCheckedChange={() => togglePick(run.run_id)} />
-              <span className="sr-only">Select this {KIND_LABEL[runKind(run)].toLowerCase()} to compare</span>
+              <span className="sr-only">Select this {runLabel(run).toLowerCase()} to compare</span>
             </label>
           )}
           trail={(run) => (

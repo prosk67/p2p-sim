@@ -10,9 +10,8 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Checkbox } from "@/components/ui/checkbox";
 
 const EXECUTION_MODES: Array<{ id: ExecutionMode; label: string; hint: string }> = [
-  { id: "worker", label: "One node", hint: "One node computes the campaign. Kept in Runs." },
-  { id: "pdes", label: "Split across nodes", hint: "The estate is divided between the nodes that are up and sharing, which advance in lock-step. Kept in Runs." },
-  { id: "local", label: "This browser", hint: "Instant, and works without the nodes. Not kept." },
+  { id: "worker", label: "One node, live", hint: "One node simulates the campaign event by event and streams it here as it goes. Kept in Runs." },
+  { id: "pdes", label: "Split across nodes", hint: "Each node simulates part of the estate, in lock-step, and hands traffic to the others. Plays here once merged. Kept in Runs." },
 ];
 
 interface Props {
@@ -25,6 +24,8 @@ interface Props {
   planning: boolean;
   submitting: boolean;
   remote: RemoteCampaign | null;
+  /** The run in the history that belongs to the campaign on screen. */
+  storedRunId: string | null;
   effectiveParts: number;
   healthyCount: number;
   maxParts: number;
@@ -38,7 +39,7 @@ interface Props {
 
 /** Execution-mode picker and the collapsible placement/remote-job detail. */
 export function AttackExecution({
-  mode, pool, coordinator, parts, baseline, plan, planning, submitting, remote,
+  mode, pool, coordinator, parts, baseline, plan, planning, submitting, remote, storedRunId,
   effectiveParts, healthyCount, maxParts, onMode, onCoordinator, onParts, onBaseline, onPreview, onRun,
 }: Props) {
   const report = remote?.report ?? null;
@@ -73,7 +74,7 @@ export function AttackExecution({
     <section className="attack-exec" aria-labelledby="attack-exec-heading">
       <div className="attack-exec-head">
         <h2 id="attack-exec-heading">Where it runs</h2>
-        <p>Every choice computes the same campaign from the same seed; only where the work happens changes.</p>
+        <p>Both simulate the same events from the same seed and give the same result; only where the work happens changes.</p>
       </div>
 
       <div className="attack-exec-modes" role="radiogroup" aria-label="Execution mode">
@@ -88,35 +89,33 @@ export function AttackExecution({
         ))}
       </div>
 
-      {mode !== "local" && (
-        <div className="attack-exec-pool">
-          <NodePicker name="attack-coordinator" label={mode === "worker" ? "Computed on" : "Coordinator"} pool={pool} value={coordinator} onChange={onCoordinator} />
-          {mode === "pdes" && (
-            <label className="number-field number-field--short"><span className="field-label">Parts</span>
-              <NativeSelect className="w-full" value={Math.min(parts, maxParts)} onChange={(event) => onParts(Number(event.target.value))}>
-                {Array.from({ length: maxParts }, (_, index) => index + 1).map((value) => <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>)}
-              </NativeSelect>
-            </label>
-          )}
-          {mode === "worker" && <span className="attack-exec-note">{healthyCount} healthy {healthyCount === 1 ? "node" : "nodes"} available</span>}
-          {mode === "pdes" && (
-            <label className="check-row check-row--inline">
-              <Checkbox checked={baseline} onCheckedChange={(checked) => onBaseline(checked === true)} />
-              <span><strong>Also run on one node</strong></span>
-            </label>
-          )}
-          {mode === "pdes" && (
-            <Button type="button" variant="outline" onClick={onPreview} disabled={planning || !coordinator || maxParts < 1}>
-              {planning && <LoaderCircle size={14} className="spin" aria-hidden="true" />}Preview the placement
-            </Button>
-          )}
-          <Button type="button" onClick={onRun} disabled={submitting || !coordinator}>
-            {submitting && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-            {mode === "worker" ? `Run on ${coordinator || "a node"}` : `Run split ${effectiveParts} ways`}
+      <div className="attack-exec-pool">
+        <NodePicker name="attack-coordinator" label={mode === "worker" ? "Simulated on" : "Coordinator"} pool={pool} value={coordinator} onChange={onCoordinator} />
+        {mode === "pdes" && (
+          <label className="number-field number-field--short"><span className="field-label">Parts</span>
+            <NativeSelect className="w-full" value={Math.min(parts, maxParts)} onChange={(event) => onParts(Number(event.target.value))}>
+              {Array.from({ length: maxParts }, (_, index) => index + 1).map((value) => <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>)}
+            </NativeSelect>
+          </label>
+        )}
+        {mode === "worker" && <span className="attack-exec-note">{healthyCount} healthy {healthyCount === 1 ? "node" : "nodes"} available</span>}
+        {mode === "pdes" && (
+          <label className="check-row check-row--inline">
+            <Checkbox checked={baseline} onCheckedChange={(checked) => onBaseline(checked === true)} />
+            <span><strong>Also run on one node</strong></span>
+          </label>
+        )}
+        {mode === "pdes" && (
+          <Button type="button" variant="outline" onClick={onPreview} disabled={planning || !coordinator || maxParts < 1}>
+            {planning && <LoaderCircle size={14} className="spin" aria-hidden="true" />}Preview the placement
           </Button>
-          {remote && <a className="text-link" href={runHref(remote.runId)}>Open the stored run</a>}
-        </div>
-      )}
+        )}
+        <Button type="button" onClick={onRun} disabled={submitting || !coordinator}>
+          {submitting && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+          {mode === "worker" ? `Run on ${coordinator || "a node"}` : `Run split ${effectiveParts} ways`}
+        </Button>
+        {storedRunId && <a className="text-link" href={runHref(storedRunId)}>Open the stored run</a>}
+      </div>
 
       {(plan || remote) && (
         <details className="attack-exec-detail" open={detailOpen} onToggle={(event) => setDetailOpen(event.currentTarget.open)}>
@@ -166,7 +165,7 @@ export function AttackExecution({
               </div>
               {report && (
                 <p className="attack-exec-result">
-                  Merged {report.metrics?.samples.length ?? 0} campaign samples.
+                  Merged {report.metrics?.totals ? `${report.metrics.totals.events.toLocaleString()} simulated events` : `${report.metrics?.samples.length ?? 0} samples`}.
                   {report.results_identical !== undefined && ` ${report.results_identical ? "Identical to the one-node run." : "Differs from the one-node run."}`}
                   {report.speedup !== undefined && ` ${report.speedup.toFixed(2)}× the speed of one node.`}
                   {report.failed_node && ` Failed on ${report.failed_node}.`}

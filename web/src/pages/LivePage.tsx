@@ -328,7 +328,7 @@ function SpecializedLiveView({ kind, api, runId, record, status, state }: {
     <div className="live-view">
       {state === "failed" && (
         <div className="signal-banner signal-banner--danger" role="alert">
-          <RunError title={`${kind === "pdes" ? "The split run" : "The campaign"} failed${partitionedStatus?.failed_node ? ` on ${partitionedStatus.failed_node}` : ""}.`} raw={partitionedStatus?.error ?? report?.error} fallback="The coordinator reported a worker failure." />
+          <RunError title={`${kind === "attack" ? "The campaign" : record.params.parts === 1 ? "The run" : "The split run"} failed${partitionedStatus?.failed_node ? ` on ${partitionedStatus.failed_node}` : ""}.`} raw={partitionedStatus?.error ?? report?.error} fallback="The coordinator reported a worker failure." />
           <p>Partitions keep no checkpoints, so the run stops as a whole. The same scenario and seed give the same result on fewer nodes.</p>
           <div className="banner-actions">{rerunButton}<Button asChild variant="outline"><a href={runHref(runId, "results")}>Read the failure report</a></Button></div>
         </div>
@@ -343,14 +343,14 @@ function SpecializedLiveView({ kind, api, runId, record, status, state }: {
       {rerunError && <Notice kind="error">{rerunError}</Notice>}
       {state === "complete" && (
         <div className="signal-banner signal-banner--clear" role="status">
-          <strong>{kind === "pdes" ? "Every partition has finished and the results are merged." : "Every partition has finished and the campaign samples are merged."}</strong>
+          <strong>{record.params.parts === 1 ? "The node has finished the run." : kind === "pdes" ? "Every partition has finished and the results are merged." : "Every partition has finished and the campaign samples are merged."}</strong>
           <Button asChild><a href={runHref(runId, "results")}>Read the results</a></Button>
         </div>
       )}
       {partitionedStatus?.stale && <Notice kind="warning">This is the last stored snapshot; the coordinator is unavailable.</Notice>}
 
       <SectionTitle
-        title={kind === "pdes" ? "One network, advancing in lock-step" : "One campaign, advancing in lock-step"}
+        title={`${kind === "pdes" ? "One network" : "One campaign"}, ${record.params.parts === 1 ? "simulated on one node" : "advancing in lock-step"}`}
         note={partitionedStatus?.phase ? `Phase: ${partitionedStatus.phase}` : "Waiting for the first status"}
       />
       <LockstepTracks

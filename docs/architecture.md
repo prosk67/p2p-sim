@@ -50,9 +50,10 @@ A distributed discrete-event simulation platform built from four layers:
 | `mm1` (default) | `POST /run` | N independent M/M/1 replications spread over the pool, checked against queueing theory; optional serial baseline for speedup | `simulate.py --seed …` |
 | `network` | `POST /netrun` | N independent replications of one packet-network scenario spread over the pool, aggregated with 95% CIs | `netsim.py --seed N` |
 | `pdes` | `POST /pdesrun` | **One** network simulation split into k partitions across nodes, synchronized conservatively in lock-step windows; optional k=1 baseline to check identical results and measure speedup | `netsim.py --plan`, `--partition`, `--merge` |
-| `attack` | `POST /attackrun` | **One** threat campaign split into k topology-token partitions across nodes in lock-step windows; `parts=1` is a single worker, and the merged samples match the browser model exactly | `attacksim.py --plan`, `--partition`, `--merge` |
+| `attack` | `POST /attackrun` | **One** threat campaign split into k topology-token partitions across nodes in lock-step windows; `parts=1` is a single worker, and the merged samples equal the one-worker run exactly | `attacksim.py --plan`, `--partition`, `--merge` |
 | live M/M/1 | `GET /stream` (SSE) | One replication paced to wall clock, streamed to the browser | `simulate.py --stream` |
 | live network | `POST /netstream` (SSE) | One network replication paced to wall clock, can start mid-run | `netsim.py --stream` |
+| live attack | `POST /attackstream` (SSE) | One campaign paced to wall clock, can start mid-run; its samples equal a stored run of the same seed | `attacksim.py --stream` |
 
 **One coordinated batch per node:** `dispatch.CoordinatorSlot` is shared by
 the M/M/1 and network managers, so a node coordinates at most one of those at
@@ -189,18 +190,28 @@ per-bin delay values in canonical order, and calls `metrics()` on a fresh
 `Network`. The result is comparable byte-for-byte with a k=1 run.
 
 ### 3.6 `sim/attacksim.py` — threat campaigns
-The attack model is analytic and shares the same CLI, planner and worker
-protocol as `netsim.py`. It turns a campaign scenario (`kind`, `duration`,
-`step`, `seed`, `scale`, `intensity`, `capacity`, `defense`, `phases`, `nodes`)
-into a fixed sample grid plus one `load`/`compromise` pair per topology token.
-The browser implements the same equations in `web/src/lib/attack.ts`, so a
-node result rebuilds the local presentation model exactly.
+A discrete-event model with the same CLI, planner and worker protocol as
+`netsim.py`. The scenario is `kind`, `duration`, `step`, `seed`, `scale`,
+`intensity`, `capacity`, `defense`, `phases` and `nodes`. One event is a burst
+of traffic or one simulated host, not one packet; `Model` holds the scale
+factors. Only the attacker's and defenders' schedule is scripted:
 
-Partitioning splits the topology tokens, not the campaign clock. Every worker
-advances the same windows in lock-step and records telemetry only for the
-tokens it owns; the campaign state is global, so `outbound` is always empty.
-`merge_partition_states` concatenates the per-token maps and emits the same
-metrics as a single worker, and `parts=1` is the ordinary single-worker path.
+- **ddos:** bursts from cohorts of bots cross the edges into a finite queue.
+- **synflood:** half-open handshakes fill a finite connection table. Refused
+  clients retry after 1 s and 2 s, so availability (clients that got in at
+  last) stays well above the share of attempts accepted.
+- **worm:** each infected host scans for others; isolation removes hosts at a
+  limited rate.
+- **exfil:** hosts fall one by one, stage chunks on the file server, and a
+  rate-limited upload leaves through an inspected egress.
+
+Partitioning splits the assets. Each belongs to one worker, which alone runs
+its events and draws from its own random stream. Whatever one asset sends
+another takes at least one `step`, so `step` is the lookahead and workers
+exchange `outbound` records like network partitions do. Workers count whole
+events per asset and sample interval, and the samples are derived from the
+merged counts, so a split equals the one-worker run exactly. All nodes of a
+split must run the same version of `attacksim.py`; a merge refuses others.
 
 ---
 
@@ -232,7 +243,7 @@ its own kind and passes other IDs to the next handler (`statusOrNext` /
 | `dispatch` | Coordinator side of replication batches. `GenerateTasks` sets **seed = base_seed + task_index**. `Dispatcher.Run` keeps an adaptive set of workers per peer, all pulling from a shared queue: each peer starts with one, every task it completes while work is waiting adds another, and a 503 (all its slots taken) retires the extra one. Each node therefore fills up to its own `max_concurrent_tasks`, whatever its size, with no configuration on the coordinator. `Dispatcher.RunSerial` keeps one task in flight for the M/M/1 serial baseline. A failure requeues the task and charges an attempt (up to `max_attempts`, default 3). A 503 requeues **without** charging an attempt. A 400 that says the peer refused the task before running it (`invalid scenario:` from its simulator, or `invalid task JSON`) means the peer runs another version: the task is requeued without charge and the peer leaves the run, so one out-of-date node cannot burn every task's attempts. If no peer is left, the remaining tasks fail at once. A failing peer drops back to one worker, which backs off exponentially and must pass `GET /health` before taking more work. `RoutingClient` sends tasks for self through `LocalClient` (in-process) and tasks for others through `HTTPClient` (`POST /task`). `Tracker` holds per-task state. `CoordinatorSlot` means one batch per node. |
 | `batch` | M/M/1 batch manager. Phases: distributed run, then optional `serial_baseline` (same seeds, run serially on the coordinator). The report has mean, stddev and 95% CI against theory (W = 1/(μ−λ), L = ρ/(1−ρ)), a verdict within `tolerance_pct`, tasks per node and speedup. |
 | `netbatch` | Network replication batch manager: same dispatcher, report aggregates per-flow, per-link and per-router metrics with CIs. |
-| `api` | HTTP handlers: `/run`, `/task`, `/status`, `/report`, `/peers`, `/health` (`api.go`); `/netrun`, `/netstream`, network `/status`/`/report` (`network.go`); `/stream` SSE (`stream.go`). |
+| `api` | HTTP handlers: `/run`, `/task`, `/status`, `/report`, `/peers`, `/health` (`api.go`); `/netrun`, `/netstream`, `/attackstream`, network `/status`/`/report` (`network.go`); `/stream` SSE (`stream.go`). |
 | `pdes` | Partitioned simulation (section 5). |
 
 ### 4.2 Node HTTP API (port 8000)
@@ -253,6 +264,7 @@ its own kind and passes other IDs to the next handler (`statusOrNext` /
 | POST/DELETE | `/attack/{run}/open|step|finish`, `DELETE /attack/{run}` | node to node: threat-campaign partition host |
 | GET | `/stream` | SSE live M/M/1 (ρ ≤ 1.5, λ×speed ≤ 200/s) |
 | POST | `/netstream` | SSE live network (≤ 150 packets/s) |
+| POST | `/attackstream` | SSE live threat campaign (speed ≤ 60) |
 | GET | `/health`, `/peers` | liveness; health of the peer list as seen from this node |
 | GET | `/resources` | this node's usage from its container cgroup (`internal/resources`, wired in `cmd/node`): slots, CPU, memory, network, PIDs; whole-machine figures outside a container |
 
@@ -289,7 +301,7 @@ the largest of these plus a margin.
    (`safeWindows`): with `E` the least of the workers' `eot`s and the
    arrivals of the records about to be delivered, nothing unseen can arrive
    before `E + L`, so `w = ⌊(E + L − 1e-9) / L⌋`, at least one window ahead.
-   A plan without cut links (every attack run) never sends records, so any
+   A plan without cut links (any one-part run) never sends records, so any
    window is safe. An adaptive span caps how far one round goes (it doubles
    while the slowest compute stays under 0.25 s and halves above 1 s), for
    live progress and the step timeout. A worker without `eot` keeps the run
@@ -366,7 +378,7 @@ container, published as `127.0.0.1:8090`).
 | GET | `/api/runs`, `/api/runs/{id}`, `/api/runs/{id}/status`, `/api/runs/{id}/report` |
 | POST | `/api/pdes/plan`, `/api/attack/plan` (pass through to a healthy node) |
 | GET | `/api/stream` (SSE proxy to a node's `/stream`) |
-| POST | `/api/netstream` (SSE proxy to `/netstream`) |
+| POST | `/api/netstream`, `/api/attackstream` (SSE proxies to `/netstream`, `/attackstream`) |
 
 Full detail: `docs/gateway-api.md`.
 
@@ -396,15 +408,18 @@ Full detail: `docs/gateway-api.md`.
     demo script.
   - `NetworkPage`: draw a topology (`components/TopologyCanvas.tsx`) or
     generate a grid or torus (`lib/network.ts` `generateGridScenario`). Add
-    flows and failure events. Then watch live (`/api/netstream`), run on all
+    flows and failure events. Then watch live (`/api/netstream`, and the same
+    copy stored as a one-part `kind:"pdes"` run), run on all
     nodes (`kind:"network"`) or run partitioned (`kind:"pdes"`, with a
     colour-coded partition preview from `/api/pdes/plan`). The run controls
     live in `components/NetworkRunPanel.tsx`.
-  - `AttackPage`: the Threat lab. Four deterministic campaigns (`lib/attack.ts`)
-    with an animated map (`components/AttackMap.tsx`), phase timeline, event log
-    and charts. Runs in the browser (offline), on one node worker, or as a PDES
-    campaign partitioned across healthy nodes via `/api/attack/plan` and
-    `kind:"attack"`; remote failures fall back to the local model.
+  - `AttackPage`: the Threat lab. Four campaigns with an animated map
+    (`components/AttackMap.tsx`), phase timeline, event log and charts, all
+    drawn from samples a node simulated. `useCampaign` holds the live stream
+    (`/api/attackstream`) and its playback; the same seed is stored with
+    `kind:"attack"`, `parts:1`. Or the campaign is split across the nodes
+    (`/api/attack/plan`, `kind:"attack"`) and shown once merged. Without a
+    node the page says so; there is no browser model.
   - `TrafficPage`: live single M/M/1 queue.
   - `LaunchPage`: M/M/1 batch form, coordinator picker, retry on 409.
   - Big networks (added 2026-11-29): `checkScenario(sc, "split")` and
@@ -493,7 +508,7 @@ End-to-end and failure scripts: `scripts/demo.sh`, `scripts/kill-node-test.sh`,
 | Change | Touch |
 |---|---|
 | New network model feature | `sim/netsim.py` (`Network`, `validate`, `metrics`, `partition_state`, `merge_partition_states`) + `sim/test_netsim.py` + `web/src/api/types.ts` / `lib/network.ts` |
-| Threat campaign feature | `sim/attacksim.py` + `sim/test_attacksim.py`, then mirror the equations in `web/src/lib/attack.ts` and update `web/src/pages/AttackPage.tsx` |
+| Threat campaign feature | `sim/attacksim.py` + `sim/test_attacksim.py`; a new sample field also goes in `AttackSample` in `web/src/lib/attack.ts` |
 | New node endpoint | `node/internal/api/` or `pdes/http.go`, wired in `node/cmd/node/main.go` |
 | New run kind | node manager + handler, `gateway/internal/runs` (resolve and Create), `nodeclient`, `store.Params`, GUI `client.ts`, Live/Report branches |
 | Limits | `netsim.py` constants (normal and `partitioned=True`), `web/src/lib/network.ts` `LIMITS`, gateway size caps in `runs.go` |

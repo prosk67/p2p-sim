@@ -7,7 +7,7 @@ import { startedAt } from "../components/RunLedger";
 import { Fact, Facts, LineBullet, SeedPlate } from "../components/Signals";
 import { startPolling } from "../lib/poll";
 import { runHref, type RunTab } from "../lib/routes";
-import { KIND_LABEL, runKind, runSummary } from "../lib/runs";
+import { runKind, runLabel, runSummary } from "../lib/runs";
 import { LivePage } from "./LivePage";
 import { ReportPage } from "./ReportPage";
 
@@ -50,7 +50,7 @@ export function RunDetailPage({ runId, tab, scenario, mockEnabled }: {
       <PageHeading
         id="run-heading"
         back={{ href: "#/runs", label: "All runs" }}
-        title={record ? <span className="title-with-bullet"><LineBullet kind={runKind(record)} size="large" />{KIND_LABEL[runKind(record)]}</span> : "Run"}
+        title={record ? <span className="title-with-bullet"><LineBullet kind={runKind(record)} size="large" />{runLabel(record)}</span> : "Run"}
         lede={record ? runSummary(record) : undefined}
         actions={record ? <StateBadge state={record.state} className="state-badge--large" /> : undefined}
         actionsLive="polite"

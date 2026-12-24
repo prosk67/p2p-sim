@@ -116,3 +116,28 @@ func TestNetstream(t *testing.T) {
 		t.Fatalf("no scenario: %d", rec.Code)
 	}
 }
+
+func TestAttackstream(t *testing.T) {
+	h := AttackStreamHandler(fakeNetSim{}, &fakeSlots{}, quietLogger())
+	rec := netDo(h, "POST", "/attackstream", `{"scenario":{"duration":10},"speed":8,"seed":1,"start":2}`)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/event-stream" ||
+		rec.Body.String() != "data: {\"type\":\"meta\"}\n\ndata: {\"type\":\"done\"}\n\n" {
+		t.Fatalf("stream %d %q", rec.Code, rec.Body)
+	}
+	for name, body := range map[string]string{
+		"too fast":     `{"scenario":{"duration":10},"speed":61}`,
+		"no speed":     `{"scenario":{"duration":10}}`,
+		"early start":  `{"scenario":{"duration":10},"speed":1,"start":-1}`,
+		"over an hour": `{"scenario":{"duration":3600},"speed":0.5}`,
+		"bad scenario": `{"scenario":"bad","speed":1}`,
+		"no scenario":  `{"speed":1}`,
+	} {
+		if rec := netDo(h, "POST", "/attackstream", body); rec.Code != 400 {
+			t.Errorf("%s: %d %s; want 400", name, rec.Code, rec.Body)
+		}
+	}
+	busy := AttackStreamHandler(fakeNetSim{}, &fakeSlots{busy: true}, quietLogger())
+	if rec := netDo(busy, "POST", "/attackstream", `{"scenario":{"duration":10},"speed":1}`); rec.Code != 503 {
+		t.Fatalf("busy node: %d; want 503", rec.Code)
+	}
+}

@@ -27,11 +27,12 @@ export function PDESReportView({ report, api }: { report: PDESReport; runId: str
   const links = metrics ? [...sc.links].sort((a, b) => (metrics.links[b.id]?.utilization ?? 0) - (metrics.links[a.id]?.utilization ?? 0)) : [];
   const nodes = report.participants?.length ?? report.plan.parts;
   const identical = report.results_identical;
-  const tone = report.state === "failed" || identical === false ? "danger" : identical === true ? "clear" : report.state === "complete" ? "off" : "active";
-  const word = report.state === "failed" ? "The split run failed"
+  const split = report.plan.parts > 1;
+  const tone = report.state === "failed" || identical === false ? "danger" : identical === true ? "clear" : report.state === "complete" ? (split ? "off" : "clear") : "active";
+  const word = report.state === "failed" ? (split ? "The split run failed" : "The run failed")
     : identical === true ? "Identical to one node"
       : identical === false ? "Differs from one node"
-        : report.state === "complete" ? "Finished, not checked" : "Still running";
+        : report.state === "complete" ? (split ? "Finished, not checked" : "Finished") : "Still running";
 
   return (
     <div className="report">
@@ -39,7 +40,9 @@ export function PDESReportView({ report, api }: { report: PDESReport; runId: str
         <Button asChild variant="outline"><a href="#/new/network">Open the network editor</a></Button>
         <CopyJsonButton value={report} label="Copy report as JSON" />
       </>}>
-        One copy of the network, split into {report.plan.parts} regions on {nodes} nodes that advanced in lock-step and merged their results.
+        {split
+          ? <>One copy of the network, split into {report.plan.parts} regions on {nodes} nodes that advanced in lock-step and merged their results.</>
+          : <>One copy of the network, simulated whole on {report.participants?.[0] ?? report.coordinator}.</>}
       </ReportToolbar>
       {report.stale && <Notice kind="warning">This is a stored snapshot: the coordinator is unavailable.</Notice>}
 
@@ -51,15 +54,16 @@ export function PDESReportView({ report, api }: { report: PDESReport; runId: str
             ? <RunError title={`It stopped${report.failed_node ? ` on ${report.failed_node}` : ""}.`} raw={report.error} fallback="The coordinator reported a partition failure." />
             : identical === true ? <p>The merged results equal the whole network run on one node, value for value. Splitting changed nothing but the time it took.</p>
               : identical === false ? <p>The merged results do not equal the one-node run. The first value that differs is at <code>{report.first_difference ?? "an unknown path"}</code>.</p>
-                : <p>The one-node check was not run, so there is nothing to compare against.</p>}
+                : split ? <p>The one-node check was not run, so there is nothing to compare against.</p>
+                  : <p>One node simulated every packet. Average many copies to see how much the figures vary, or split the network to check that dividing it changes nothing.</p>}
         </div>
       </section>
 
       <dl className="figures">
-        <Figure label={`Split over ${nodes} nodes`} value={formatDuration(report.partitioned_wall_seconds)} />
-        <Figure label="On one node" value={report.baseline_wall_seconds === undefined ? "Not run" : formatDuration(report.baseline_wall_seconds)} />
+        <Figure label={split ? `Split over ${nodes} nodes` : "Took"} value={formatDuration(report.partitioned_wall_seconds)} />
+        {split && <><Figure label="On one node" value={report.baseline_wall_seconds === undefined ? "Not run" : formatDuration(report.baseline_wall_seconds)} />
         <Figure label="Speedup" value={report.speedup === undefined ? "--" : formatSpeedup(report.speedup)} />
-        <Figure label="Lock-step windows" value={report.plan.windows.toLocaleString()} unit={`of ${(report.plan.lookahead * 1000).toPrecision(3)} ms`} />
+        <Figure label="Lock-step windows" value={report.plan.windows.toLocaleString()} unit={`of ${(report.plan.lookahead * 1000).toPrecision(3)} ms`} /></>}
       </dl>
       {report.speedup !== undefined && report.speedup < 1 && <Notice kind="info">
         Splitting was slower here. The nodes met at {report.plan.windows.toLocaleString()} barriers and each window held little work, so waiting outweighed computing.

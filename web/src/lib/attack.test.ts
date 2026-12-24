@@ -1,9 +1,38 @@
 import { describe, expect, it } from "vitest";
 import {
-  ATTACK_ORDER, ATTACK_SCENARIOS, DEFAULT_DURATION, SAMPLE_STEP, VIEW_H, VIEW_W, attackRunFromMetrics,
-  buildAttackPaths, buildAttackRun, buildAttackScenario, buildTopology, compact, getScenario,
-  normalizeConfig, percent, phaseFor, sampleAt,
+  ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
+  attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario,
+  initialAttackLive, normalizeConfig, percent, phaseFor, sampleAt,
+  type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
+
+const config = normalizeConfig({ kind: "ddos", seed: 7, duration: 30 });
+
+const sample = (t: number, more: Partial<AttackSample> = {}): AttackSample => ({
+  t, phase: "flood", threat: 0, attackLoad: 0, legitLoad: 10, capacity: 40, loadRatio: 0.2, impact: 0, impactPct: 0,
+  latencyMs: 20, availability: 100, compromised: 0, botsActive: 0, blocked: 0, targetState: "secure", nodes: {}, events: t * 100, log: [], ...more,
+});
+
+/** A short flood: over capacity from 1.0 s, worst at 1.5 s, recovered at 2.5 s. */
+const FLOOD = [
+  sample(0), sample(0.5),
+  sample(1, { loadRatio: 1.4, threat: 60, impact: 20, blocked: 10, log: [{ t: 0.93, level: "critical", node: "dc", text: "queue is full; traffic is being dropped" }] }),
+  sample(1.5, { loadRatio: 2.1, threat: 90, impact: 70, availability: 30, blocked: 40 }),
+  sample(2, { loadRatio: 0.9, threat: 40, availability: 80, blocked: 80 }),
+  sample(2.5, { loadRatio: 0.3, threat: 5, blocked: 80 }),
+];
+
+const SUMMARY: AttackSummary = {
+  peakThreat: 90, peakLoadRatio: 2.1, peakImpact: 70, peakCompromised: 0,
+  timeAboveCapacity: 1, recoverySeconds: 1, exfiltratedGb: 0, blockedPct: 80,
+};
+
+const meta = (start = 0): AttackStreamEvent => ({ type: "meta", seed: 7, speed: 4, duration: 30, step: 0.5, start });
+const samplesOf = (samples: AttackSample[]): AttackStreamEvent[] => samples.map((item) => ({ type: "sample", sample: item }));
+const done: AttackStreamEvent = {
+  type: "done", t: 30, summary: SUMMARY,
+  totals: { events: 3000, attack_sent: 0, attack_blocked: 0, legit_sent: 0, legit_served: 0, legit_failed: 0, infections: 0 },
+};
 
 describe("normalizeConfig", () => {
   it("clamps every input into the supported range", () => {
@@ -87,90 +116,90 @@ describe("buildTopology", () => {
   });
 });
 
-describe("buildAttackRun", () => {
-  it("is deterministic for the same configuration", () => {
-    const first = buildAttackRun({ kind: "worm", seed: 42, defense: 40 });
-    const second = buildAttackRun({ kind: "worm", seed: 42, defense: 40 });
-    expect(second.samples).toEqual(first.samples);
-    expect(second.events).toEqual(first.events);
-    expect(second.summary).toEqual(first.summary);
-    expect(second.paths).toEqual(first.paths);
+describe("attackRun", () => {
+  it("shows a quiet estate, not a made-up campaign, before anything has run", () => {
+    const run = attackRun(config, [], SAMPLE_STEP, null);
+    expect(run.samples).toEqual([]);
+    expect(run.events).toEqual([]);
+    expect(run.summary.peakThreat).toBe(0);
+    expect(sampleAt(run, 12)).toMatchObject({ t: 0, threat: 0, attackLoad: 0, targetState: "secure", nodes: {} });
   });
 
-  it("covers the whole campaign at a fixed sample step", () => {
-    const run = buildAttackRun({ kind: "ddos" });
-    expect(run.config.duration).toBe(DEFAULT_DURATION);
-    expect(run.samples[0].t).toBe(0);
-    expect(run.samples.at(-1)?.t).toBe(DEFAULT_DURATION);
-    expect(run.samples).toHaveLength(DEFAULT_DURATION / run.step + 1);
-    expect(run.events.length).toBeGreaterThan(0);
-    expect(run.events.every((event, index) => index === 0 || event.t >= run.events[index - 1].t)).toBe(true);
+  it("names the asset behind each entry a node logged", () => {
+    const run = attackRun(config, FLOOD, 0.5, null);
+    const label = run.topology.nodes.find((node) => node.id === "dc")!.label;
+    expect(run.events).toContainEqual({ t: 0.9, level: "critical", text: `${label}: queue is full; traffic is being dropped` });
   });
 
-  it("overloads the target during a DDoS flood", () => {
-    const run = buildAttackRun({ kind: "ddos", defense: 0 });
-    expect(run.summary.peakLoadRatio).toBeGreaterThan(1.5);
-    expect(run.summary.peakThreat).toBeGreaterThan(60);
-    expect(run.summary.timeAboveCapacity).toBeGreaterThan(30);
-    expect(run.summary.peakImpact).toBeGreaterThan(20);
-    expect(run.samples.some((sample) => sample.targetState === "critical" || sample.targetState === "offline")).toBe(true);
+  it("calls the worst moment and the recovery only once the campaign has finished", () => {
+    const texts = (summary: AttackSummary | null) => attackRun(config, FLOOD, 0.5, summary).events.map((event) => event.text).join("\n");
+    expect(texts(null)).toContain("Capacity exceeded: 1.40×");
+    expect(texts(null)).not.toMatch(/Worst moment|Service restored/);
+    expect(texts(SUMMARY)).toMatch(/Worst moment: threat index 90/);
+    expect(texts(SUMMARY)).toMatch(/Service restored/);
   });
 
-  it("lets defensive posture shorten the outage and cut average damage", () => {
-    const average = (run: ReturnType<typeof buildAttackRun>, pick: (sample: (typeof run.samples)[number]) => number) =>
-      run.samples.reduce((sum, sample) => sum + pick(sample), 0) / run.samples.length;
-
-    for (const kind of ["ddos", "synflood"] as const) {
-      const exposed = buildAttackRun({ kind, defense: 0 });
-      const defended = buildAttackRun({ kind, defense: 100 });
-      // Mitigation engages after the flood peaks, so compare the whole campaign.
-      expect(average(defended, (sample) => sample.attackLoad)).toBeLessThan(average(exposed, (sample) => sample.attackLoad));
-      expect(average(defended, (sample) => sample.impact)).toBeLessThan(average(exposed, (sample) => sample.impact));
-      expect(defended.summary.timeAboveCapacity).toBeLessThan(exposed.summary.timeAboveCapacity);
-      expect(defended.summary.blockedPct).toBeGreaterThan(exposed.summary.blockedPct);
-    }
+  it("keeps the log in time order", () => {
+    const times = attackRun(config, FLOOD, 0.5, SUMMARY).events.map((event) => event.t);
+    expect(times).toEqual([...times].sort((x, y) => x - y));
   });
 
-  it("spreads a worm through the estate and contains it with defence", () => {
-    const run = buildAttackRun({ kind: "worm", defense: 0 });
-    expect(run.summary.peakCompromised).toBeGreaterThan(run.config.scale * 0.8);
-    expect(run.samples.every((sample, index) => index === 0 || sample.compromised >= run.samples[index - 1].compromised - 1e-6)).toBe(true);
-
-    const contained = buildAttackRun({ kind: "worm", defense: 100 });
-    expect(contained.summary.peakCompromised).toBeLessThan(run.summary.peakCompromised);
+  it("sums up an unfinished campaign the way the node does at the end", () => {
+    expect(attackRun(config, FLOOD, 0.5, null).summary).toEqual(SUMMARY);
   });
 
-  it("accumulates exfiltrated data and blocks more of it with defence", () => {
-    const run = buildAttackRun({ kind: "exfil", defense: 0 });
-    expect(run.samples.every((sample, index) => index === 0 || sample.impact >= run.samples[index - 1].impact)).toBe(true);
-    expect(run.summary.exfiltratedGb).toBeGreaterThan(5);
-    expect(run.summary.exfiltratedGb).toBe(run.samples.at(-1)?.impact);
-
-    const defended = buildAttackRun({ kind: "exfil", defense: 100 });
-    expect(defended.summary.exfiltratedGb).toBeLessThan(run.summary.exfiltratedGb);
-  });
-
-  it("clamps sampling to the campaign window", () => {
-    const run = buildAttackRun({ kind: "synflood" });
+  it("clamps sampling to the samples received so far", () => {
+    const run = attackRun(config, FLOOD, 0.5, null);
     expect(sampleAt(run, -100).t).toBe(0);
-    expect(sampleAt(run, 1_000_000).t).toBe(run.config.duration);
-    expect(sampleAt(run, 100).t).toBeCloseTo(100, 5);
-    expect(sampleAt(run, 0).nodes).toBeDefined();
-    expect(sampleAt(run, 0).nodes.dc).toBeDefined();
+    expect(sampleAt(run, 1.1).t).toBe(1);
+    expect(sampleAt(run, 1_000_000).t).toBe(2.5);
+  });
+});
+
+describe("applyAttackEvents", () => {
+  it("collects samples and takes the summary from the node", () => {
+    const partial = applyAttackEvents(initialAttackLive, [meta(), ...samplesOf(FLOOD.slice(0, 3))]);
+    expect(partial).toMatchObject({ frontier: 1, summary: null, error: null });
+    const whole = applyAttackEvents(partial, [...samplesOf(FLOOD.slice(3)), done]);
+    expect(whole.samples).toEqual(FLOOD);
+    expect(whole.summary).toEqual(SUMMARY);
+    expect(initialAttackLive.samples).toEqual([]);
+  });
+
+  it("does not repeat samples when a resumed stream sends them again", () => {
+    const paused = applyAttackEvents(initialAttackLive, [meta(), ...samplesOf(FLOOD.slice(0, 3))]);
+    const resumed = applyAttackEvents(paused, [meta(1), ...samplesOf(FLOOD)]);
+    expect(resumed.samples).toEqual(FLOOD);
+    expect(resumed.frontier).toBe(2.5);
+  });
+
+  it("reports a node's error and keeps what it had simulated", () => {
+    const failed = applyAttackEvents(initialAttackLive, [meta(), ...samplesOf(FLOOD.slice(0, 2)), { type: "error", message: "boom" }]);
+    expect(failed.error).toBe("boom");
+    expect(failed.samples).toHaveLength(2);
+    expect(applyAttackEvents(failed, [meta(0.5)]).error).toBeNull();
+  });
+});
+
+describe("followClock", () => {
+  it("never runs past what the node has simulated, nor falls far behind it", () => {
+    expect(followClock(1, 2, 0.5, 0.1)).toBeCloseTo(1.1);
+    expect(followClock(1.95, 2, 0.5, 0.2)).toBe(2);
+    expect(followClock(0, 60, 0.5, 0.1)).toBe(59);
   });
 });
 
 describe("wire scenario and remote metrics", () => {
   it("serializes the campaign inputs and topology tokens for the nodes", () => {
-    const config = normalizeConfig({ kind: "exfil", seed: 11, scale: 9_000, intensity: 4, capacity: 2.5, defense: 35 });
-    const wire = buildAttackScenario(config);
-    const topology = buildTopology(config.seed, config.scale);
+    const exfil = normalizeConfig({ kind: "exfil", seed: 11, scale: 9_000, intensity: 4, capacity: 2.5, defense: 35 });
+    const wire = buildAttackScenario(exfil);
+    const topology = buildTopology(exfil.seed, exfil.scale);
 
     expect(wire.kind).toBe("exfil");
-    expect(wire.duration).toBe(config.duration);
+    expect(wire.duration).toBe(exfil.duration);
     expect(wire.step).toBe(SAMPLE_STEP);
-    expect(wire.seed).toBe(config.seed);
-    expect(wire.capacity).toBe(config.capacity);
+    expect(wire.seed).toBe(exfil.seed);
+    expect(wire.capacity).toBe(exfil.capacity);
     expect(wire.phases).toEqual(getScenario("exfil").phases.map((phase) => ({ id: phase.id, at: phase.at })));
     expect(wire.nodes.map((node) => node.id)).toEqual(topology.nodes.map((node) => node.id));
     expect(wire.nodes.map((node) => node.role)).toEqual(topology.nodes.map((node) => node.role));
@@ -179,21 +208,17 @@ describe("wire scenario and remote metrics", () => {
     expect(wire.nodes.every((node, index) => node.index === index)).toBe(true);
   });
 
-  it("rebuilds the local presentation model from node metrics", () => {
-    const local = buildAttackRun({ kind: "worm", seed: 42, defense: 40 });
-    const imported = attackRunFromMetrics(local.config, {
-      kind: local.config.kind,
-      duration: local.config.duration,
-      step: local.step,
-      samples: local.samples,
-      summary: local.summary,
-    });
+  it("draws a stored campaign from its metrics", () => {
+    const run = attackRunFromMetrics(config, { kind: "ddos", duration: 30, step: 0.5, samples: FLOOD, summary: SUMMARY });
+    expect(run.samples).toEqual(FLOOD);
+    expect(run.summary).toBe(SUMMARY);
+    expect(run.topology).toEqual(buildTopology(config.seed, config.scale));
+  });
 
-    expect(imported.samples).toEqual(local.samples);
-    expect(imported.summary).toEqual(local.summary);
-    expect(imported.topology).toEqual(local.topology);
-    expect(imported.paths).toEqual(local.paths);
-    expect(imported.events.length).toBeGreaterThan(0);
+  it("still draws runs stored before samples carried a log", () => {
+    const old = FLOOD.map(({ log: _log, events: _events, ...rest }) => rest);
+    const run = attackRunFromMetrics(config, { kind: "ddos", duration: 30, step: 0.5, samples: old, summary: SUMMARY });
+    expect(run.events.map((event) => event.text).join("\n")).toContain("Capacity exceeded");
   });
 });
 

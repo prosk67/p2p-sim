@@ -1,3 +1,4 @@
+import type { PDESMetrics } from "../api/types";
 import { describe, expect, it } from "vitest";
 import { labelMode, estimateOneNodeSeconds, generateRegionsScenario, ONE_NODE_PACKETS_PER_SECOND, type RegionOptions, tooBigToWatch, SPLIT_LIMITS, type Scenario, eventsByTime, flowSummary, applyNetEvents, playbackSpeeds, playbackBlocker, checkScenario, cloneScenario, generateGridScenario, HOP_MS, initialLive, nextId, offeredPackets, parseRateSchedule, parseScenario, SAMPLES, toWire, type GridOptions, type NetStreamEvent } from "./network";
 
@@ -263,7 +264,11 @@ describe("applyNetEvents", () => {
   });
 
   it("finishes on done and on error", () => {
-    expect(applyNetEvents(initialLive, [meta, { type: "done", t: 100, metrics: {} }], 0).done).toBe(true);
+    const metrics = { totals: { sent: 12 } } as unknown as PDESMetrics;
+    const ended = applyNetEvents(initialLive, [meta, { type: "done", t: 100, metrics }], 0);
+    expect(ended.done).toBe(true);
+    expect(ended.metrics).toBe(metrics);
+    expect(applyNetEvents(ended, [meta], 0).metrics).toBeNull();
     const failed = applyNetEvents(initialLive, [{ type: "error", message: "boom" }], 0);
     expect(failed.error).toBe("boom");
   });

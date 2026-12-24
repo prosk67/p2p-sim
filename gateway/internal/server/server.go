@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -89,6 +90,7 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}/report", s.runReport)
 	mux.HandleFunc("GET /api/stream", s.stream)
 	mux.HandleFunc("POST /api/netstream", s.netStream)
+	mux.HandleFunc("POST /api/attackstream", s.attackStream)
 	mux.HandleFunc("POST /api/nodes/{id}/sharing", s.setSharing)
 	// Other methods on API paths fall through to static(), which answers 405.
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
@@ -316,6 +318,16 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 // netStream relays a live network-scenario stream: body {node, scenario,
 // speed, seed}; the node gets {scenario, speed, seed}.
 func (s *Server) netStream(w http.ResponseWriter, r *http.Request) {
+	s.scenarioStream(w, r, s.opts.Nodes.OpenNetStream)
+}
+
+// attackStream relays a live threat campaign, with the body of netStream.
+func (s *Server) attackStream(w http.ResponseWriter, r *http.Request) {
+	s.scenarioStream(w, r, s.opts.Nodes.OpenAttackStream)
+}
+
+func (s *Server) scenarioStream(w http.ResponseWriter, r *http.Request,
+	open func(ctx context.Context, base string, body []byte) (io.ReadCloser, error)) {
 	var req struct {
 		Node     string          `json:"node"`
 		Scenario json.RawMessage `json:"scenario"`
@@ -332,7 +344,7 @@ func (s *Server) netStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{"scenario": req.Scenario, "speed": req.Speed, "seed": req.Seed, "start": req.Start})
-	body, err := s.opts.Nodes.OpenNetStream(r.Context(), peer.URL, payload)
+	body, err := open(r.Context(), peer.URL, payload)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

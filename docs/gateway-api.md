@@ -83,7 +83,7 @@ Always returns `200`; individual node failures are represented in rows:
 
 Body `{"sharing": true|false}`. Switches whether one of this machine's nodes shares its compute with the pool, and returns `{"id","sharing"}`. The gateway forwards it as `PUT /sharing` with the node's admin token (`X-Node-Admin`). Errors: `404` unknown node, `403` a node of another machine or no `NODE_ADMIN_TOKEN`, `400` bad body. The node saves the setting, so it survives restarts.
 
-While a node is not sharing it answers `423` to new work from anyone without its admin token: `/task`, `/run`, `/netrun`, `/netstream`, `/pdesrun`, `/attackrun`, `GET /stream` and opening a partitioned-run worker. Runs it already serves keep going. The gateway passes `423` through when another machine's node is picked as coordinator or live-stream node.
+While a node is not sharing it answers `423` to new work from anyone without its admin token: `/task`, `/run`, `/netrun`, `/netstream`, `/attackstream`, `/pdesrun`, `/attackrun`, `GET /stream` and opening a partitioned-run worker. Runs it already serves keep going. The gateway passes `423` through when another machine's node is picked as coordinator or live-stream node.
 
 ### `POST /api/runs`
 
@@ -109,7 +109,7 @@ Network runs: send `kind: "network"` with `scenario` (and optional `replications
 
 PDES runs: send `kind: "pdes"` with `scenario` (required, at most 4 MiB), and optional `parts` (1..2000), `base_seed` (nonnegative safe integer), and `baseline` (defaults to `true`). The gateway forwards these to `POST /pdesrun`; the returned `parts` is the number actually selected by the coordinator. The stored parameters retain the scenario, selected part count, seed, and baseline choice. Node `state: "failed"` is terminal and is stored as gateway state `failed`; its status and report remain available in history. While the one-node baseline runs, PDES status has `phase: "baseline"` and `baseline_time`, the simulated seconds the baseline has reached. The node steps the baseline in slices of about 50,000 offered packets, so `baseline_time` moves every few seconds.
 
-Attack campaigns: send `kind: "attack"` with the campaign `scenario` (same size, `parts`, `base_seed` and `baseline` rules). The gateway forwards to `POST /attackrun`; `parts: 1` is a single worker. Status and report carry `"kind":"attack"`, and the report echoes the submitted campaign scenario so the GUI can rebuild its presentation model.
+Attack campaigns: send `kind: "attack"` with the campaign `scenario` (same size, `parts`, `base_seed` and `baseline` rules). The gateway forwards to `POST /attackrun`; `parts: 1` is a single worker. Status and report carry `"kind":"attack"`, and the report echoes the submitted campaign scenario so the GUI can lay out its map.
 
 ### `POST /api/pdes/plan`
 
@@ -122,6 +122,10 @@ Same body as `/api/pdes/plan`, but passes through to the named node's `POST /att
 ### `POST /api/netstream`
 
 Body `{node, scenario, speed, seed?, start?}`. Relays the named node's `POST /netstream` (only `{scenario, speed, seed, start}` is forwarded; `start` is the simulated time to begin playback at). Same error mapping as `/api/stream`.
+
+### `POST /api/attackstream`
+
+Same body and error mapping as `/api/netstream`, with a campaign scenario. Relays the named node's `POST /attackstream`; `speed` is at most 60.
 
 ### `GET /api/runs?limit=&offset=`
 

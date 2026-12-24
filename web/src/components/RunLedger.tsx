@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { RunRecord } from "../api/types";
 import { runHref } from "../lib/routes";
-import { KIND_LABEL, runHeadline, runKind, runSummary, type RunKind } from "../lib/runs";
+import { runHeadline, runKind, runLabel, runSummary, type RunKind } from "../lib/runs";
 import { StateBadge } from "./RunBits";
 import { LineBullet, SeedPlate } from "./Signals";
 
@@ -79,7 +79,7 @@ export function RunLedger({ runs, lead, trail, rowClass, empty }: {
             <a className="run-line-link" href={runHref(run.run_id)}>
               <LineBullet kind={kind} />
               <span className="run-line-what">
-                <strong>{KIND_LABEL[kind]}</strong>
+                <strong>{runLabel(run)}</strong>
                 <span>{runSummary(run)}</span>
               </span>
               <span className="run-line-result">{headline ?? (run.state === "running" ? "In progress" : "No result")}</span>

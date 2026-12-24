@@ -1,11 +1,9 @@
-// Deterministic large-scale cyber-attack campaign model for the Threat Lab.
+// Attack campaigns as the GUI sees them: the scenarios, the map layout, and the
+// samples a node simulates (sim/attacksim.py).
 //
-// This is a presentation model, not a packet-level simulator: it turns a few
-// strategic inputs (attack type, scale, intensity, target capacity, defensive
-// posture) into a repeatable campaign timeline. The visible topology groups
-// thousands of real hosts into a few dozen tokens, so the same run can be
-// scrubbed, paused and replayed frame for frame. The network lab remains the
-// place where packet-level traffic runs on the node pool.
+// The browser computes no campaign itself. Every number on the page arrives
+// from a node, live (/api/attackstream) or in a stored run's report. The map
+// groups thousands of real hosts into a few dozen tokens.
 
 export type AttackKind = "ddos" | "synflood" | "worm" | "exfil";
 
@@ -447,6 +445,9 @@ export interface AttackSample {
   blocked: number;
   targetState: TargetState;
   nodes: Record<string, NodeState>;
+  /** Events simulated since the start, and what assets reported since the last sample. Older stored runs have neither. */
+  events?: number;
+  log?: Array<{ t: number; level: AttackEvent["level"]; node: string; text: string }>;
 }
 
 export interface AttackEvent {
@@ -478,62 +479,6 @@ export interface AttackRun {
 }
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
-const smooth = (value: number) => {
-  const t = clamp(value, 0, 1);
-  return t * t * (3 - 2 * t);
-};
-
-function floodProfile(u: number, t: number): number {
-  const pulse = 1 + 0.05 * Math.sin(t * 1.7) + 0.025 * Math.sin(t * 0.53);
-  if (u < 0.1) return 0;
-  if (u < 0.2) return smooth((u - 0.1) / 0.1) * pulse;
-  if (u < 0.58) return pulse;
-  if (u < 0.7) return 1.35 * pulse;
-  if (u < 0.86) return (1.35 - ((u - 0.7) / 0.16) * 1.3) * pulse;
-  return 0.02;
-}
-
-function handshakeProfile(u: number, t: number): number {
-  const pulse = 1 + 0.06 * Math.sin(t * 2.2);
-  if (u < 0.12) return 0;
-  if (u < 0.22) return smooth((u - 0.12) / 0.1) * pulse;
-  if (u < 0.55) return pulse;
-  if (u < 0.66) return 1.18 * pulse;
-  if (u < 0.84) return (1.18 - ((u - 0.66) / 0.18) * 1.12) * pulse;
-  return 0.02;
-}
-
-function exfilProfile(u: number, t: number): number {
-  const pulse = 0.96 + 0.04 * Math.sin(t * 0.8);
-  if (u < 0.14) return 0;
-  if (u < 0.28) return smooth((u - 0.14) / 0.14) * pulse;
-  if (u < 0.7) return 0.82 * pulse;
-  if (u < 0.8) return 1.28 * pulse;
-  if (u < 0.92) return (1.28 - ((u - 0.8) / 0.12) * 1.22) * pulse;
-  return 0.03;
-}
-
-function logistic(u: number, midpoint: number, steepness: number): number {
-  return 1 / (1 + Math.exp(-steepness * (u - midpoint)));
-}
-
-function lossForLoad(ratio: number): number {
-  if (ratio <= 0.9) return 0;
-  return clamp(((ratio - 0.9) / Math.max(0.2, ratio)) * 135, 0, 99);
-}
-
-function latencyForLoad(ratio: number): number {
-  if (ratio < 0.92) return 12 / Math.max(0.08, 1 - ratio * 0.92);
-  return Math.min(9_999, 180 + ratio * ratio * 640);
-}
-
-export function targetStateFor(loadRatio: number, availability: number, compromise: number): TargetState {
-  if (availability < 40 || loadRatio > 1.6 || compromise > 0.85) return "offline";
-  if (availability < 82 || loadRatio > 1.1 || compromise > 0.55) return "critical";
-  if (availability < 98 || loadRatio > 0.8 || compromise > 0.2) return "degraded";
-  return "secure";
-}
-
 // Wire scenario sent to the node's attack planner/worker. Presentation-only
 // fields (labels, colours) stay in the browser; the Python model only needs the
 // campaign inputs and the topology tokens.
@@ -562,6 +507,17 @@ export interface AttackScenarioWire {
   nodes: AttackNodeSpec[];
 }
 
+/** What the simulated events add up to. Older stored runs have none. */
+export interface AttackTotals {
+  events: number;
+  attack_sent: number;
+  attack_blocked: number;
+  legit_sent: number;
+  legit_served: number;
+  legit_failed: number;
+  infections: number;
+}
+
 /** Metrics returned by attacksim.py (single worker or merged PDES). */
 export interface AttackMetrics {
   kind: AttackKind;
@@ -569,6 +525,7 @@ export interface AttackMetrics {
   step: number;
   samples: AttackSample[];
   summary: AttackSummary;
+  totals?: AttackTotals;
 }
 
 export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {
@@ -593,280 +550,150 @@ export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {
   };
 }
 
-/** Rebuilds the local presentation model from a node/PDES campaign result. */
-export function attackRunFromMetrics(config: AttackConfig, metrics: AttackMetrics): AttackRun {
-  const scenario = getScenario(config.kind);
-  const topology = buildTopology(config.seed, config.scale);
-  const paths = buildAttackPaths(topology.nodes, topology.links)[ATTACK_ORDER.indexOf(config.kind)];
+/** The state of the estate before anything has happened. */
+export function idleSample(config: AttackConfig): AttackSample {
   return {
-    config,
-    scenario,
-    topology,
-    paths,
-    samples: metrics.samples,
-    events: buildEvents(metrics.samples, scenario, config),
-    summary: metrics.summary,
-    step: metrics.step,
+    t: 0, phase: getScenario(config.kind).phases[0].id, threat: 0, attackLoad: 0, legitLoad: 0,
+    capacity: config.capacity, loadRatio: 0, impact: 0, impactPct: 0, latencyMs: Number.NaN, availability: 100,
+    compromised: 0, botsActive: 0, blocked: 0, targetState: "secure", nodes: {},
   };
 }
 
-export function buildAttackRun(input: Partial<AttackConfig> & { kind: AttackKind }): AttackRun {
-  const config = normalizeConfig(input);
+/** What the page draws for the samples received so far; summary is the node's own once it has finished. */
+export function attackRun(config: AttackConfig, samples: AttackSample[], step: number, summary: AttackSummary | null): AttackRun {
   const scenario = getScenario(config.kind);
   const topology = buildTopology(config.seed, config.scale);
-  const paths = buildAttackPaths(
-    topology.nodes,
-    topology.links,
-  )[ATTACK_ORDER.indexOf(config.kind)];
-  const step = SAMPLE_STEP;
-  const samples: AttackSample[] = [];
-  let exfiltratedGb = 0;
-
-  for (let t = 0; t <= config.duration + 1e-9; t += step) {
-    const time = Math.min(config.duration, t);
-    const u = time / config.duration;
-    const defense = config.defense / 100;
-    const phase = phaseFor(scenario, u).id;
-
-    let attackLoad = 0;
-    let legitLoad = 0;
-    let capacity = config.capacity;
-    let impact = 0;
-    let impactPct = 0;
-    let availability = 100;
-    let latencyMs = 12;
-    let compromised = 0;
-    let botsActive = 0;
-    let blocked = 0;
-    let targetCompromise = 0;
-
-    if (config.kind === "ddos" || config.kind === "synflood") {
-      const isDdos = config.kind === "ddos";
-      const base = isDdos
-        ? config.scale * 0.0012 * (config.intensity / 5)
-        : config.scale * 0.00022 * (config.intensity / 5);
-      const profile = isDdos ? floodProfile(u, time) : handshakeProfile(u, time);
-      const detectAt = isDdos ? 0.58 : 0.55;
-      const mitigation = defense * smooth((u - detectAt) / 0.14);
-      attackLoad = base * profile * (1 - mitigation);
-      legitLoad = (isDdos ? 6 : 1.6) * (0.96 + 0.04 * Math.sin(time / 7));
-      const ratio = (attackLoad + legitLoad) / capacity;
-      const loss = lossForLoad(ratio);
-      impact = loss;
-      impactPct = loss;
-      availability = clamp(100 - loss * 0.92 - Math.max(0, ratio - 1) * 18, 0, 100);
-      latencyMs = latencyForLoad(ratio);
-      compromised = config.scale * clamp((u - 0.08) / 0.12, 0, 1);
-      botsActive = config.scale * clamp(profile, 0, 1);
-      blocked = mitigation * 100;
-      targetCompromise = 0;
-    } else if (config.kind === "worm") {
-      const start = 0.12;
-      const midpoint = 0.55 - (config.intensity - 5) * 0.018;
-      const steepness = 12 + config.intensity * 1.2;
-      const containment = defense * smooth((u - 0.62) / 0.12);
-      const effectiveU = u - containment * Math.max(0, u - 0.62) * 0.92;
-      const susceptible = logistic(effectiveU, midpoint, steepness);
-      const initial = logistic(start, midpoint, steepness);
-      const fraction = clamp((susceptible - initial) / Math.max(1e-6, 1 - initial), 0, 1);
-      const next = clamp(
-        (logistic(effectiveU + 0.001, midpoint, steepness) - initial) / Math.max(1e-6, 1 - initial),
-        0,
-        1,
-      );
-      attackLoad = Math.max(0, (config.scale * (next - fraction)) / (0.001 * config.duration));
-      legitLoad = 0;
-      capacity = config.capacity;
-      impact = fraction * 100;
-      impactPct = impact;
-      availability = clamp(100 - fraction * 92 - Math.max(0, attackLoad / capacity - 1) * 6, 0, 100);
-      latencyMs = 12 + fraction * 420;
-      compromised = config.scale * fraction;
-      botsActive = 0;
-      blocked = containment * 100;
-      targetCompromise = fraction * 0.55;
-    } else {
-      const start = 0.1;
-      const midpoint = 0.58 - (config.intensity - 5) * 0.017;
-      const steepness = 10 + config.intensity;
-      const containment = defense * smooth((u - 0.7) / 0.12);
-      const effectiveU = u - containment * Math.max(0, u - 0.7) * 0.65;
-      const susceptible = logistic(effectiveU, midpoint, steepness);
-      const initial = logistic(start, midpoint, steepness);
-      const fraction = clamp((susceptible - initial) / Math.max(1e-6, 1 - initial), 0, 1);
-      const base = config.scale * 0.00006 * (config.intensity / 5);
-      const profile = exfilProfile(u, time);
-      const mitigation = containment * 0.6;
-      attackLoad = base * profile * (1 - mitigation);
-      legitLoad = 0.5 * (0.94 + 0.06 * Math.sin(time / 9));
-      capacity = config.capacity;
-      exfiltratedGb += (attackLoad * step) / 8;
-      impact = exfiltratedGb;
-      impactPct = clamp((exfiltratedGb / 75) * 100, 0, 100);
-      const ratio = (attackLoad + legitLoad) / capacity;
-      availability = clamp(100 - fraction * 18 - Math.max(0, ratio - 1) * 12, 0, 100);
-      latencyMs = 12 + Math.max(0, ratio - 0.9) * 220;
-      compromised = config.scale * fraction;
-      botsActive = 0;
-      blocked = mitigation * 100;
-      targetCompromise = fraction * 0.2;
-    }
-
-    const loadRatio = (attackLoad + legitLoad) / capacity;
-    const threat = (() => {
-      if (config.kind === "worm") {
-        return clamp(impact * 0.75 + (100 - availability) * 0.22 + Math.min(loadRatio, 4) * 4, 0, 100);
-      }
-      if (config.kind === "exfil") {
-        return clamp(impactPct * 0.45 + (compromised / config.scale) * 45 + loadRatio * 9, 0, 100);
-      }
-      return clamp(loadRatio * 36 + impact * 0.4 + (100 - availability) * 0.8, 0, 100);
-    })();
-
-    const nodes: Record<string, NodeState> = {};
-    topology.nodes.forEach((node, index) => {
-      const wobble = 0.82 + 0.18 * Math.abs(Math.sin(index * 1.7 + config.seed * 0.001));
-      let load = 0.05;
-      let compromise = 0;
-      if (node.role === "target") {
-        load = clamp(loadRatio, 0, 2.4);
-        compromise = targetCompromise;
-      } else if (node.role === "service") {
-        if (config.kind === "worm") {
-          load = clamp((compromised / config.scale) * 1.35, 0, 2);
-          compromise = clamp((compromised / config.scale) * wobble, 0, 1);
-        } else if (config.kind === "exfil") {
-          load = clamp(loadRatio * (node.id === "files" ? 1 : 0.38), 0, 2);
-          compromise = node.id === "files" ? clamp((compromised / config.scale) * 1.15, 0, 1) : 0;
-        } else {
-          load = config.kind === "synflood" && node.id === "api" ? clamp(loadRatio, 0, 2) : clamp(loadRatio * 0.42, 0, 2);
-        }
-      } else if (node.role === "edge") {
-        load = clamp(loadRatio * (config.kind === "ddos" || config.kind === "synflood" ? 0.86 : 0.16), 0, 2);
-      } else if (node.role === "endpoint") {
-        load = config.kind === "worm" || config.kind === "exfil" ? clamp((compromised / config.scale) * 1.25, 0, 2) : 0.06;
-        compromise = config.kind === "worm" || config.kind === "exfil" ? clamp((compromised / config.scale) * wobble, 0, 1) : 0;
-      } else {
-        load = config.kind === "ddos" || config.kind === "synflood" ? clamp(botsActive / Math.max(1, config.scale), 0, 1.4) : 0.04;
-        compromise = config.kind === "ddos" || config.kind === "synflood"
-          ? clamp(botsActive / Math.max(1, config.scale), 0, 1)
-          : 0.12;
-      }
-      nodes[node.id] = { load, compromise };
-    });
-
-    samples.push({
-      t: time,
-      phase,
-      threat,
-      attackLoad,
-      legitLoad,
-      capacity,
-      loadRatio,
-      impact,
-      impactPct,
-      latencyMs,
-      availability,
-      compromised,
-      botsActive,
-      blocked,
-      targetState: targetStateFor(loadRatio, availability, targetCompromise),
-      nodes,
-    });
-  }
-
-  const summary = summarize(samples, config);
   return {
     config,
     scenario,
     topology,
-    paths,
+    paths: buildAttackPaths(topology.nodes, topology.links)[ATTACK_ORDER.indexOf(config.kind)],
     samples,
-    events: buildEvents(samples, scenario, config),
-    summary,
+    events: buildEvents(samples, scenario, config, topology.nodes, summary !== null),
+    summary: summary ?? summarize(samples, step, config.kind),
     step,
   };
 }
 
-function summarize(samples: AttackSample[], config: AttackConfig): AttackSummary {
-  let peakThreat = 0;
-  let peakLoadRatio = 0;
-  let peakImpact = 0;
-  let peakCompromised = 0;
-  let blockedPct = 0;
-  let timeAboveCapacity = 0;
-  let peakIndex = 0;
-  samples.forEach((sample, index) => {
-    if (sample.threat > peakThreat) {
-      peakThreat = sample.threat;
-      peakIndex = index;
-    }
-    peakLoadRatio = Math.max(peakLoadRatio, sample.loadRatio);
-    peakImpact = Math.max(peakImpact, sample.impact);
-    peakCompromised = Math.max(peakCompromised, sample.compromised);
-    blockedPct = Math.max(blockedPct, sample.blocked);
-    if (sample.loadRatio > 1) timeAboveCapacity += SAMPLE_STEP;
-  });
-  const peak = samples[peakIndex];
-  const recovery = samples.slice(peakIndex).find((sample) => sample.loadRatio < 0.95 && sample.availability > 99);
-  return {
-    peakThreat,
-    peakLoadRatio,
-    peakImpact,
-    peakCompromised,
-    timeAboveCapacity,
-    recoverySeconds: recovery ? recovery.t - peak.t : null,
-    exfiltratedGb: config.kind === "exfil" ? samples[samples.length - 1]?.impact ?? 0 : 0,
-    blockedPct,
-  };
+export function attackRunFromMetrics(config: AttackConfig, metrics: AttackMetrics): AttackRun {
+  return attackRun(config, metrics.samples, metrics.step, metrics.summary);
 }
 
-function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: AttackConfig): AttackEvent[] {
-  const events: AttackEvent[] = [];
-  const at = (fraction: number) => Math.round(fraction * config.duration * 10) / 10;
-  const push = (t: number, level: AttackEvent["level"], text: string) => {
-    if (t < 0 || t > config.duration) return;
-    events.push({ t: Math.round(t * 10) / 10, level, text });
+/** The summary of an unfinished campaign, as attacksim.py computes it at the end. */
+function summarize(samples: AttackSample[], step: number, kind: AttackKind): AttackSummary {
+  let peak: AttackSample | null = null;
+  const result: AttackSummary = {
+    peakThreat: 0, peakLoadRatio: 0, peakImpact: 0, peakCompromised: 0,
+    timeAboveCapacity: 0, recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
   };
-
-  push(0, "info", `${scenario.codename} model armed · ${compact(config.scale)} ${config.kind === "worm" || config.kind === "exfil" ? "exposed hosts" : "nodes"}`);
-  if (config.kind === "ddos") {
-    push(at(0.1), "warn", "Botnet C2 issues the attack command");
-    push(at(0.2), "critical", "Edge ingress crosses the 1 Tbps design baseline");
-    push(at(0.58), "warn", "Volumetric anomaly confirmed by the SOC");
-    if (config.defense > 0) push(at(0.7), "success", `Scrubbing engaged · ${compact(config.defense, 0)}% filter posture`);
-  } else if (config.kind === "synflood") {
-    push(at(0.12), "warn", "Proxy swarm starts half-open handshakes");
-    push(at(0.22), "critical", "API connection table above 90% utilisation");
-    push(at(0.55), "warn", "SYN-cookie challenge enabled at the edge");
-    if (config.defense > 0) push(at(0.66), "success", "Per-source rate limiter engaged");
-  } else if (config.kind === "worm") {
-    push(at(0.1), "warn", "Patient zero: workstation SMB share infected");
-    push(at(0.22), "critical", "Lateral movement across the workstation VLAN");
-    push(at(0.5), "critical", "Domain controller credentials harvested");
-    if (config.defense > 0) push(at(0.64), "success", "Endpoint isolation policy prevents new SMB sessions");
-  } else {
-    push(at(0.28), "warn", "Collection staged in the file service");
-    push(at(0.42), "critical", "Compressed archive leaving through APAC peering");
-    push(at(0.7), "warn", "DLP signature match on egress traffic");
-    if (config.defense > 0) push(at(0.84), "success", "Egress filter drops the archive transfer");
+  for (const sample of samples) {
+    if (!peak || sample.threat > peak.threat) peak = sample;
+    result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
+    result.peakImpact = Math.max(result.peakImpact, sample.impact);
+    result.peakCompromised = Math.max(result.peakCompromised, sample.compromised);
+    result.blockedPct = Math.max(result.blockedPct, sample.blocked);
+    if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
+  if (!peak) return result;
+  const worst = peak;
+  const recovery = samples.find((sample) => sample.t >= worst.t && sample.loadRatio < 0.95 && sample.availability > 99);
+  result.peakThreat = worst.threat;
+  result.recoverySeconds = recovery ? recovery.t - worst.t : null;
+  if (kind === "exfil") result.exfiltratedGb = samples[samples.length - 1].impact;
+  return result;
+}
 
+/** The campaign log: what the simulated assets reported, plus the moments the samples cross a limit. */
+function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: AttackConfig, nodes: AttackNode[], finished: boolean): AttackEvent[] {
+  if (samples.length === 0) return [];
+  const labels = new Map(nodes.map((node) => [node.id, node.label]));
+  const events: AttackEvent[] = [{
+    t: 0, level: "info",
+    text: `${scenario.codename}: ${compact(config.scale)} ${config.kind === "worm" || config.kind === "exfil" ? "exposed hosts" : "bots"}`,
+  }];
+  for (const sample of samples) {
+    for (const entry of sample.log ?? []) {
+      events.push({ t: Math.round(entry.t * 10) / 10, level: entry.level, text: `${labels.get(entry.node) ?? entry.node}: ${entry.text}` });
+    }
+  }
   const firstOver = samples.find((sample) => sample.loadRatio > 1);
-  if (firstOver) push(firstOver.t, "critical", `Target capacity exceeded · ${firstOver.loadRatio.toFixed(2)}× offered load`);
-  const peak = samples.reduce((best, sample) => (sample.threat > best.threat ? sample : best), samples[0]);
-  push(peak.t, "critical", `Peak impact · threat index ${peak.threat.toFixed(0)}`);
-  const recovery = samples.find((sample) => sample.t > peak.t && sample.loadRatio < 0.95 && sample.availability > 99);
-  if (recovery) push(recovery.t, "success", "Service level restored · availability above 99%");
+  if (firstOver) events.push({ t: firstOver.t, level: "critical", text: `Capacity exceeded: ${firstOver.loadRatio.toFixed(2)}× the limit` });
+  // The peak and the recovery are only known once the whole campaign has run.
+  if (finished) {
+    const peak = samples.reduce((best, sample) => (sample.threat > best.threat ? sample : best), samples[0]);
+    if (peak.threat > 0) events.push({ t: peak.t, level: "critical", text: `Worst moment: threat index ${peak.threat.toFixed(0)}` });
+    const recovery = samples.find((sample) => sample.t > peak.t && sample.loadRatio < 0.95 && sample.availability > 99);
+    if (recovery) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });
+  }
+  return events.sort((a, b) => a.t - b.t);
+}
 
-  return events
-    .filter((event, index) => events.findIndex((item) => item.t === event.t && item.text === event.text) === index)
-    .sort((a, b) => a.t - b.t);
+// ---------------------------------------------------------------------------
+// Live stream (attacksim.py --stream)
+// ---------------------------------------------------------------------------
+
+export type AttackStreamEvent =
+  | { type: "meta"; seed: number; speed: number; duration: number; step: number; start: number }
+  | { type: "sample"; sample: AttackSample }
+  | { type: "done"; t: number; summary: AttackSummary; totals: AttackTotals }
+  | { type: "error"; message: string };
+
+export interface AttackLive {
+  samples: AttackSample[];
+  step: number;
+  /** Simulated time the current stream has reached. */
+  frontier: number;
+  /** Set once the node has simulated the whole campaign. */
+  summary: AttackSummary | null;
+  error: string | null;
+}
+
+export const initialAttackLive: AttackLive = { samples: [], step: SAMPLE_STEP, frontier: 0, summary: null, error: null };
+
+/**
+ * Adds streamed events. Resuming or seeking opens a new stream of the same
+ * seed, which sends the samples from the start again; those already here are
+ * the same, so only newer ones are added.
+ */
+export function applyAttackEvents(state: AttackLive, events: AttackStreamEvent[]): AttackLive {
+  if (events.length === 0) return state;
+  const next: AttackLive = { ...state, samples: [...state.samples] };
+  for (const event of events) {
+    switch (event.type) {
+      case "meta":
+        next.step = event.step;
+        next.frontier = event.start;
+        next.error = null;
+        break;
+      case "sample": {
+        const last = next.samples[next.samples.length - 1];
+        if (!last || event.sample.t > last.t) next.samples.push(event.sample);
+        next.frontier = Math.max(next.frontier, event.sample.t);
+        break;
+      }
+      case "done":
+        next.summary = event.summary;
+        break;
+      case "error":
+        next.error = event.message;
+        break;
+    }
+  }
+  return next;
+}
+
+/** Glides the shown time towards the simulated one, never past it and never far behind. */
+export function followClock(clock: number, frontier: number, step: number, advance: number): number {
+  return Math.min(frontier, Math.max(clock + advance, frontier - 2 * step));
+}
+
+export function sampleIndexAt(run: Pick<AttackRun, "samples" | "step">, time: number): number {
+  return clamp(Math.round(time / run.step), 0, run.samples.length - 1);
 }
 
 export function sampleAt(run: AttackRun, time: number): AttackSample {
-  const index = clamp(Math.round(time / run.step), 0, run.samples.length - 1);
-  return run.samples[index];
+  if (run.samples.length === 0) return idleSample(run.config);
+  return run.samples[sampleIndexAt(run, time)];
 }
 
 export function phaseFor(scenario: AttackScenario, u: number): AttackPhase {

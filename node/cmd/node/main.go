@@ -181,6 +181,7 @@ func run(logger *slog.Logger) error {
 	})
 	streams := executor.Streams()
 	routes.Handle("GET /stream", api.StreamHandler(streamer, streams, nodeID, logger))
+	routes.Handle("POST /attackstream", api.AttackStreamHandler(attackSim, streams, logger))
 	routes.Handle("/", pdes.NewHandlerWithOptions(attackHost, attackManager,
 		pdes.NewHandler(pdesHost, pdesManager,
 			api.NetworkHandler(netManager, netsim, streams, nodeID, logger,

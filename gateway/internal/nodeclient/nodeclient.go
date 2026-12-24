@@ -158,6 +158,11 @@ func (c *Client) OpenNetStream(ctx context.Context, base string, body []byte) (i
 	return c.openSSE(ctx, http.MethodPost, base+"/netstream", body)
 }
 
+// OpenAttackStream opens a node's POST /attackstream. Same contract as OpenNetStream.
+func (c *Client) OpenAttackStream(ctx context.Context, base string, body []byte) (io.ReadCloser, error) {
+	return c.openSSE(ctx, http.MethodPost, base+"/attackstream", body)
+}
+
 func (c *Client) openSSE(ctx context.Context, method, target string, payload []byte) (io.ReadCloser, error) {
 	var reader io.Reader
 	if payload != nil {

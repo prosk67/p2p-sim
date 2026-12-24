@@ -4,7 +4,7 @@ One node simulates one copy in real time and streams every packet to the GUI thr
 
 ## Sub-features
 
-- **Watch it live** on the Network page.
+- **Watch it live** on the Network page. It also stores the same copy as a one-node run (**Open the results**), once per network and seed, and shows the copy's totals when it finishes.
 - **Watch the traffic** on a network run's **Live** tab, with **Play**, **Pause**, **Replay**, a speed picker and a copy picker.
 
 ## How to get to it (user POV)

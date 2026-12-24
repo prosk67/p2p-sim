@@ -102,7 +102,8 @@ function clamp(value: number, low: number, high: number): number {
 
 function pathStrength(path: AttackPath, sample: AttackSample, kind: AttackKind): number {
   const source = sample.nodes[path.nodes[0]];
-  const pressure = source ? Math.max(source.compromise, source.load * 0.8) : 0;
+  // Load is what the source is sending or scanning right now.
+  const pressure = source?.load ?? 0;
   const factor = kind === "exfil" ? 10 : 8;
   return clamp(pressure * path.weight * factor, 0, 1);
 }

@@ -144,8 +144,8 @@ export function HomePage({ scenario }: { scenario: MockScenario }) {
 export function NewRunPage() {
   const kinds: Array<{ href: string; kind: RunKind | "live"; title: string; shows: string; where: string; stored: string }> = [
     { href: NEW_RUN_HREF.queue, kind: "queue", title: "Queue batch", shows: "Many seeded runs of a single-server (M/M/1) queue, averaged and compared with the formula. The clearest test that distributing work changes nothing.", where: "All nodes", stored: "Yes" },
-    { href: NEW_RUN_HREF.network, kind: "network", title: "Network", shows: "Draw routers, hosts and links, give them traffic and failures. Watch one copy live, average many copies, or split one copy between nodes.", where: "One node, all nodes, or all nodes in step", stored: "Yes, except live viewing" },
-    { href: NEW_RUN_HREF.attack, kind: "attack", title: "Attack campaign", shows: "A cyber-attack against a model organisation, from first foothold to recovery, replayable from its seed.", where: "This browser, one node, or all nodes in step", stored: "When it runs on nodes" },
+    { href: NEW_RUN_HREF.network, kind: "network", title: "Network", shows: "Draw routers, hosts and links, give them traffic and failures. Watch one copy live, average many copies, or split one copy between nodes.", where: "One node, all nodes, or all nodes in step", stored: "Yes" },
+    { href: NEW_RUN_HREF.attack, kind: "attack", title: "Attack campaign", shows: "A cyber-attack against a model organisation, from first foothold to recovery, replayable from its seed.", where: "One node, or all nodes in step", stored: "Yes" },
     { href: NEW_RUN_HREF.liveQueue, kind: "live", title: "Live queue", shows: "One router queue simulated in real time, every packet streamed to the page as it arrives, waits and leaves.", where: "One node", stored: "No, it plays once" },
   ];
   return (

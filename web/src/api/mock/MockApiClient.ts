@@ -1,5 +1,5 @@
 import type { NetStreamEvent } from "../../lib/network";
-import type { AttackScenarioWire } from "../../lib/attack";
+import type { AttackScenarioWire, AttackStreamEvent } from "../../lib/attack";
 import { generateTraffic, type TrafficParams } from "../../lib/traffic";
 import { ApiError, type ApiClient, type TrafficHandler } from "../client";
 import type {
@@ -271,6 +271,11 @@ export class MockApiClient implements ApiClient {
 
   openNetworkTraffic(_node: string, _scenario: unknown, _speed: number, _seed: number, _start: number, onEvent: (event: NetStreamEvent) => void) {
     window.setTimeout(() => onEvent({ type: "error", message: "Live network runs need the real nodes. Start the Docker stack and open the gateway (port 8090)." }), 0);
+    return () => undefined;
+  }
+
+  openAttackStream(_node: string, _scenario: AttackScenarioWire, _speed: number, _seed: number, _start: number, onEvent: (event: AttackStreamEvent) => void) {
+    window.setTimeout(() => onEvent({ type: "error", message: "Attack campaigns need the real nodes. Start the Docker stack and open the gateway (port 8090)." }), 0);
     return () => undefined;
   }
 

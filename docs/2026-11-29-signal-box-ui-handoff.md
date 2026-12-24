@@ -33,8 +33,8 @@ scratch with those files ignored; the logic they describe (`web/src/lib/`,
   at 1440 px; pressing Play in "Watch the traffic" streams `/api/netstream`
   (packets move, flow counts rise, no console errors). Raw `/api/netstream`
   also checked with curl (meta, send, hop, deliver and stats events).
-- **Still not verified against real nodes:** attack runs (one node and split)
-  started from the new form. See "Still open".
+- **Attack runs** (one node live, and split 3 ways) were driven from the form
+  against real nodes on 2026-12-23, after they became event simulations.
 
 ## The design in one paragraph
 
@@ -209,8 +209,7 @@ then posted to `/api/pdes/plan` and `/api/runs` with `"kind":"pdes"`.
 
 Updated 2026-11-29.
 
-1. **Attack runs** (one node and split) from the new form have not been run on
-   the real stack; their pages were checked with fixture data only.
+1. Done 2026-12-23: attack runs, one node and split, driven on real nodes.
 2. Report "key figures" (`.figures`) are still plain paper; a natural next step
    is the same Readout treatment used on Overview and Nodes, if wanted.
 3. The guideline audit (Vercel web interface guidelines) kept sentence case on

@@ -15,7 +15,8 @@ import (
 	"github.com/p2p-sim/node/internal/task"
 )
 
-// NetworkSim validates and live-streams network scenarios. Implemented by sim.Network.
+// NetworkSim validates and live-streams scenarios. Implemented by sim.Network,
+// for netsim.py and attacksim.py alike.
 type NetworkSim interface {
 	Validate(ctx context.Context, scenario []byte) (sim.Summary, error)
 	Stream(ctx context.Context, scenario []byte, seed int64, speed, start float64, onLine func([]byte) error) error
@@ -68,7 +69,45 @@ func NetworkHandler(m *netbatch.Manager, netsim NetworkSim, slots SlotAcquirer, 
 		}
 	})
 
-	mux.HandleFunc("POST /netstream", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /netstream", scenarioStream(netsim, slots, "network", sim.CheckStreamRate, logger))
+
+	netBatch := func(r *http.Request) (*netbatch.Batch, bool) {
+		id := r.URL.Query().Get("batch_id")
+		if id == "" {
+			return nil, false
+		}
+		return m.Get(id)
+	}
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := netBatch(r); ok {
+			writeJSON(w, http.StatusOK, b.Status())
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := netBatch(r); ok {
+			writeJSON(w, http.StatusOK, b.Report())
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	mux.Handle("/", next)
+	return mux
+}
+
+// AttackStreamHandler serves POST /attackstream: one threat campaign simulated
+// live on this node, as Server-Sent Events (attacksim.py --stream). The body
+// and errors are those of POST /netstream.
+func AttackStreamHandler(attack NetworkSim, slots SlotAcquirer, logger *slog.Logger) http.Handler {
+	return scenarioStream(attack, slots, "attack", sim.CheckAttackStreamSpeed, logger)
+}
+
+// scenarioStream runs one scenario in real time on this node and streams the
+// simulator's events. checkSpeed refuses a playback speed the simulator would.
+func scenarioStream(simulator NetworkSim, slots SlotAcquirer, kind string,
+	checkSpeed func(sim.Summary, float64) error, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req netStreamRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		dec.DisallowUnknownFields()
@@ -76,9 +115,9 @@ func NetworkHandler(m *netbatch.Manager, netsim NetworkSim, slots SlotAcquirer, 
 			writeJSON(w, http.StatusBadRequest, errorBody{Error: "body must be {scenario, speed, seed?}"})
 			return
 		}
-		summary, err := netsim.Validate(r.Context(), req.Scenario)
+		summary, err := simulator.Validate(r.Context(), req.Scenario)
 		if err == nil {
-			err = sim.CheckStreamRate(summary, req.Speed)
+			err = checkSpeed(summary, req.Speed)
 		}
 		if err == nil && (req.Start < 0 || math.IsNaN(req.Start) || math.IsInf(req.Start, 0)) {
 			err = &sim.ScenarioError{Msg: "start must be within the run"}
@@ -115,8 +154,8 @@ func NetworkHandler(m *netbatch.Manager, netsim NetworkSim, slots SlotAcquirer, 
 		w.WriteHeader(http.StatusOK)
 		rc.Flush()
 		log := logger.With("seed", seed, "speed", req.Speed, "nodes", summary.Nodes, "flows", summary.Flows)
-		log.Info("live network stream started")
-		err = netsim.Stream(r.Context(), req.Scenario, seed, req.Speed, req.Start, func(line []byte) error {
+		log.Info("live " + kind + " stream started")
+		err = simulator.Stream(r.Context(), req.Scenario, seed, req.Speed, req.Start, func(line []byte) error {
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", line); err != nil {
 				return err
 			}
@@ -124,37 +163,13 @@ func NetworkHandler(m *netbatch.Manager, netsim NetworkSim, slots SlotAcquirer, 
 		})
 		switch {
 		case r.Context().Err() != nil:
-			log.Info("live network stream closed by viewer")
+			log.Info("live " + kind + " stream closed by viewer")
 		case err != nil:
-			log.Warn("live network stream failed", "error", err)
+			log.Warn("live "+kind+" stream failed", "error", err)
 			fmt.Fprintf(w, "data: {\"type\":\"error\",\"message\":%q}\n\n", err.Error())
 			rc.Flush()
 		default:
-			log.Info("live network stream finished")
+			log.Info("live " + kind + " stream finished")
 		}
 	})
-
-	netBatch := func(r *http.Request) (*netbatch.Batch, bool) {
-		id := r.URL.Query().Get("batch_id")
-		if id == "" {
-			return nil, false
-		}
-		return m.Get(id)
-	}
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
-		if b, ok := netBatch(r); ok {
-			writeJSON(w, http.StatusOK, b.Status())
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-	mux.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
-		if b, ok := netBatch(r); ok {
-			writeJSON(w, http.StatusOK, b.Report())
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-	mux.Handle("/", next)
-	return mux
 }
