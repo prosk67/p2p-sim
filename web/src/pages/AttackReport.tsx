@@ -9,8 +9,8 @@ import { ReportToolbar } from "../components/ReportHeader";
 import { ASPECT_WORD, SignalHead, aspectFor } from "../components/Signals";
 import { Figure } from "./NetworkReport";
 import {
-  ATTACK_SCENARIOS, attackRunFromMetrics, compact, percent,
-  type AttackConfig, type AttackSample,
+  ATTACK_SCENARIOS, attackRunFromMetrics, compact, percent, recoveryText, workstationsInfected, worstSample,
+  type AttackConfig, type AttackMetrics, type AttackTotals,
 } from "../lib/attack";
 import { formatDuration, formatSpeedup } from "../lib/format";
 import { partitionBreakdown } from "../lib/pdes";
@@ -29,14 +29,6 @@ function configFor(report: AttackReport): AttackConfig {
   };
 }
 
-function peakOf(samples: AttackSample[]): AttackSample | null {
-  let peak: AttackSample | null = null;
-  for (const sample of samples) {
-    if (!peak || sample.threat > peak.threat) peak = sample;
-  }
-  return peak;
-}
-
 function impactValue(report: AttackReport): { label: string; value: string } {
   const summary = report.metrics?.summary;
   const scenario = ATTACK_SCENARIOS[report.scenario.kind];
@@ -45,6 +37,19 @@ function impactValue(report: AttackReport): { label: string; value: string } {
     return { label: "Data exfiltrated", value: `${summary.exfiltratedGb.toFixed(1)} GB` };
   }
   return { label: scenario.impactLabel, value: percent(summary.peakImpact, summary.peakImpact < 10 ? 1 : 0) };
+}
+
+/** What the simulated events add up to, as rows of a number list. */
+export function CampaignTotals({ metrics, totals }: { metrics: AttackMetrics; totals: AttackTotals }) {
+  const infected = workstationsInfected(metrics);
+  return (
+    <>
+      {/* A worm is stopped by isolating hosts, so no traffic is ever blocked. */}
+      <div><dt>Attack traffic sent</dt><dd>{compact(totals.attack_sent, 1)}{metrics.kind !== "worm" && `, ${compact(totals.attack_blocked, 1)} blocked`}</dd></div>
+      <div><dt>Legitimate requests</dt><dd>{compact(totals.legit_sent, 1)} sent, {compact(totals.legit_served, 1)} served, {compact(totals.legit_failed, 1)} failed</dd></div>
+      {infected !== null && <div><dt>Workstations infected</dt><dd>{infected.toLocaleString()}</dd></div>}
+    </>
+  );
 }
 
 export function AttackReportView({ report }: { report: AttackReport; runId: string }) {
@@ -57,9 +62,9 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [report],
   );
-  const peak = run ? peakOf(run.samples) : null;
+  const peak = run ? worstSample(run.samples) : null;
   const breakdown = partitionBreakdown(report.partitions);
-  const summary = report.metrics?.summary;
+  const summary = run?.summary;
   const impact = impactValue(report);
   const parts = new Map<number, string[]>();
   for (const [node, part] of Object.entries(report.plan.assignment)) {
@@ -101,8 +106,8 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
         <Figure label="Peak load" value={summary ? `${summary.peakLoadRatio.toFixed(2)}×` : "--"} unit="capacity" />
         <Figure label={impact.label} value={impact.value} />
         <Figure label="Time over capacity" value={summary ? formatDuration(summary.timeAboveCapacity) : "--"} />
-        <Figure label="Recovery" value={summary ? (summary.recoverySeconds === null ? "Not reached" : formatDuration(summary.recoverySeconds)) : "--"} />
-        <Figure label="Traffic blocked" value={summary ? percent(summary.blockedPct) : "--"} />
+        <Figure label="Recovery" value={summary ? recoveryText(summary.recoverySeconds, formatDuration) : "--"} />
+        <Figure label={scenario.blockedLabel} value={summary ? percent(summary.blockedPct) : "--"} />
         {report.metrics?.totals && <Figure label="Events simulated" value={report.metrics.totals.events.toLocaleString()} />}
       </dl>
 
@@ -137,11 +142,7 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
           <div><dt>Campaign scale</dt><dd>{compact(report.scenario.scale, 1)}</dd></div>
           <div><dt>Defensive posture</dt><dd>{report.scenario.defense}%</dd></div>
           {report.metrics && <div><dt>Samples merged</dt><dd>{report.metrics.samples.length.toLocaleString()} over {formatDuration(report.metrics.duration)}</dd></div>}
-          {report.metrics?.totals && <>
-            <div><dt>Attack traffic sent</dt><dd>{compact(report.metrics.totals.attack_sent, 1)}, {compact(report.metrics.totals.attack_blocked, 1)} blocked</dd></div>
-            <div><dt>Legitimate requests</dt><dd>{compact(report.metrics.totals.legit_sent, 1)} sent, {compact(report.metrics.totals.legit_served, 1)} served, {compact(report.metrics.totals.legit_failed, 1)} failed</dd></div>
-            <div><dt>Hosts infected</dt><dd>{report.metrics.totals.infections.toLocaleString()}</dd></div>
-          </>}
+          {report.metrics?.totals && <CampaignTotals metrics={report.metrics} totals={report.metrics.totals} />}
         </dl>
       </Disclosure>
 

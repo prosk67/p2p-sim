@@ -197,6 +197,12 @@ def test_exfiltration_leaves_through_the_inspected_egress():
         assert max(sample["impact"] for sample in metrics["samples"] if sample["t"] < 0.42 * 60) == 0
     assert leaked[0]["summary"]["exfiltratedGb"] > leaked[1]["summary"]["exfiltratedGb"] > 0
     assert leaked[0]["totals"]["attack_blocked"] == 0 < leaked[1]["totals"]["attack_blocked"]
+    # With room at the egress, every upload counted as sent is blocked or leaked, bar a few still on the way.
+    roomy = _campaign("exfil", defense=100, capacity=10)
+    metrics = run_replication(roomy, 1)["metrics"]
+    chunk_gb = Model(validate(roomy)).attack_volume / 8
+    arrived = metrics["totals"]["attack_blocked"] + metrics["summary"]["exfiltratedGb"] / chunk_gb
+    assert arrived == pytest.approx(metrics["totals"]["attack_sent"], abs=20)
 
 
 def test_defence_cuts_the_damage_of_a_flood():
@@ -418,3 +424,24 @@ def test_summary_describes_the_samples():
     assert summary["peakLoadRatio"] == max(sample["loadRatio"] for sample in samples)
     assert summary["recoverySeconds"] is None or summary["recoverySeconds"] >= 0
     assert samples[-1]["events"] == metrics["totals"]["events"]
+
+
+def test_the_worst_moment_of_a_saturated_flood_is_its_heaviest_load():
+    # The threat index stops at 100, so a heavy flood holds it there for a while.
+    metrics = run_replication(_campaign("ddos", capacity=20), 1)["metrics"]
+    samples = metrics["samples"]
+    top = [sample for sample in samples if sample["threat"] == 100]
+    heaviest = max(top, key=lambda sample: sample["loadRatio"])
+    assert len(top) > 10 and heaviest["t"] > top[0]["t"]
+    recovered = next(sample for sample in samples
+                     if sample["t"] >= heaviest["t"] and sample["loadRatio"] < 0.95 and sample["availability"] > 99)
+    assert metrics["summary"]["recoverySeconds"] == recovered["t"] - heaviest["t"]
+
+
+@pytest.mark.parametrize("kind", ["ddos", "synflood", "exfil"])
+def test_the_blocked_share_covers_the_whole_attack(kind):
+    metrics = run_replication(_campaign(kind, defense=100), 1)["metrics"]
+    totals, summary = metrics["totals"], metrics["summary"]
+    assert summary["blockedPct"] == pytest.approx(100 * totals["attack_blocked"] / totals["attack_sent"], abs=1e-3)
+    # Filtering starts late, so far less is stopped than while it is at full strength.
+    assert 0 < summary["blockedPct"] < max(sample["blocked"] for sample in metrics["samples"])

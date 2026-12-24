@@ -267,3 +267,44 @@ func TestBaselineStepsInSlicesAndReportsProgress(t *testing.T) {
 		t.Fatalf("final status = %+v; baseline_time is only reported during the baseline", final)
 	}
 }
+
+type delayedOpenWorker struct{ coordinatedWorker }
+
+const openDelay = 50 * time.Millisecond
+
+func (w *delayedOpenWorker) Open(ctx context.Context, req OpenRequest) error {
+	time.Sleep(openDelay)
+	return w.coordinatedWorker.Open(ctx, req)
+}
+
+func (w *delayedOpenWorker) Step(context.Context, StepRequest) (StepResponse, error) {
+	return StepResponse{Outbound: []ArrivalRecord{}, Events: 1}, nil
+}
+
+// A speedup compares like with like only if both wall times include opening the workers.
+func TestBothWallTimesIncludeOpeningTheWorkers(t *testing.T) {
+	host := NewHost(context.Background(), func() Worker { return &delayedOpenWorker{} }, newFakeSlots(4), time.Minute)
+	defer host.Close()
+	manager := NewManager(context.Background(), fakePlanner{}, host, []peers.Peer{{ID: "self"}}, "self",
+		healthyChecker{}, NewPeerClient(time.Second), time.Second, time.Minute)
+	baseline := true
+	run, err := manager.Start(context.Background(), RunRequest{
+		Scenario: json.RawMessage(`{"duration":1}`), Parts: intPtr(1), BaseSeed: int64Ptr(9), Baseline: &baseline,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not finish")
+	}
+	if status := run.Status(); status.State != "complete" {
+		t.Fatalf("status = %+v", status)
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if want := openDelay.Seconds(); run.partitionWall < want || run.baselineWall < want {
+		t.Fatalf("split %.3f s, baseline %.3f s; both must include the %.3f s spent opening", run.partitionWall, run.baselineWall, want)
+	}
+}

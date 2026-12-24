@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
-  attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario,
-  initialAttackLive, normalizeConfig, percent, phaseFor, sampleAt,
-  type AttackSample, type AttackStreamEvent, type AttackSummary,
+  attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario, workstationsInfected,
+  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, sampleAt, worstSample,
+  type AttackKind, type AttackMetrics, type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
 
 const config = normalizeConfig({ kind: "ddos", seed: 7, duration: 30 });
@@ -139,6 +139,39 @@ describe("attackRun", () => {
     expect(texts(SUMMARY)).toMatch(/Service restored/);
   });
 
+  it("takes the heaviest load as the worst moment while the threat index is at its limit", () => {
+    const saturated = [
+      sample(0), sample(0.5, { loadRatio: 1.5, threat: 100, availability: 60 }),
+      sample(1, { loadRatio: 2.2, threat: 100, availability: 40 }), sample(1.5, { loadRatio: 1.6, threat: 100, availability: 55 }),
+      sample(2), sample(2.5),
+    ];
+    expect(worstSample(saturated)?.t).toBe(1);
+    expect(worstSample([])).toBeNull();
+    const run = attackRun(config, saturated, 0.5, null);
+    expect(run.summary.recoverySeconds).toBe(1);
+    const finished = attackRun(config, saturated, 0.5, run.summary);
+    expect(finished.events.find((event) => event.text.startsWith("Worst moment"))?.t).toBe(1);
+    expect(finished.events.find((event) => event.text.startsWith("Service restored"))?.t).toBe(2);
+  });
+
+  it("counts recovery from the worst moment on screen, whatever an older run stored", () => {
+    expect(attackRun(config, FLOOD, 0.5, { ...SUMMARY, recoverySeconds: 153 }).summary.recoverySeconds).toBe(1);
+  });
+
+  it("sums up the blocked share since the start, not its highest reading", () => {
+    const filtered = [sample(0), sample(0.5, { blocked: 70, blockedTotal: 9 }), sample(1, { blocked: 60, blockedTotal: 12 })];
+    expect(attackRun(config, filtered, 0.5, null).summary.blockedPct).toBe(12);
+  });
+
+  it("reports no restoration when service was up at the worst moment", () => {
+    const quiet = [sample(0), sample(0.5, { threat: 40 }), sample(1, { threat: 20 })];
+    const run = attackRun(config, quiet, 0.5, { ...SUMMARY, recoverySeconds: 0 });
+    expect(run.events.map((event) => event.text).join()).not.toContain("Service restored");
+    expect(recoveryText(run.summary.recoverySeconds, String)).toBe("Service was up");
+    expect(recoveryText(null, String)).toBe("Not reached");
+    expect(recoveryText(30.5, String)).toBe("30.5");
+  });
+
   it("keeps the log in time order", () => {
     const times = attackRun(config, FLOOD, 0.5, SUMMARY).events.map((event) => event.t);
     expect(times).toEqual([...times].sort((x, y) => x - y));
@@ -211,8 +244,18 @@ describe("wire scenario and remote metrics", () => {
   it("draws a stored campaign from its metrics", () => {
     const run = attackRunFromMetrics(config, { kind: "ddos", duration: 30, step: 0.5, samples: FLOOD, summary: SUMMARY });
     expect(run.samples).toEqual(FLOOD);
-    expect(run.summary).toBe(SUMMARY);
+    expect(run.summary).toEqual(SUMMARY);
     expect(run.topology).toEqual(buildTopology(config.seed, config.scale));
+  });
+
+  it("counts infected workstations in real ones, and none for a flood", () => {
+    const metrics = (kind: AttackKind): AttackMetrics => ({
+      kind, duration: 30, step: 0.5, samples: FLOOD, summary: { ...SUMMARY, peakCompromised: 8920.8 },
+      totals: { events: 3000, attack_sent: 0, attack_blocked: 0, legit_sent: 0, legit_served: 0, legit_failed: 0, infections: 2986 },
+    });
+    expect(workstationsInfected(metrics("exfil"))).toBe(8921);
+    expect(workstationsInfected(metrics("worm"))).toBe(8921);
+    expect(workstationsInfected(metrics("ddos"))).toBeNull();
   });
 
   it("still draws runs stored before samples carried a log", () => {

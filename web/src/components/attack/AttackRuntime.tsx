@@ -4,7 +4,7 @@ import {
 import { AttackMap } from "../AttackMap";
 import { PanelTitle, StatStrip } from "../PagePrimitives";
 import { StateBadge, type BadgeTone } from "../RunBits";
-import { compact, percent, phaseFor, sampleAt, type AttackKind, type AttackNode, type AttackRun, type TargetState } from "../../lib/attack";
+import { compact, percent, phaseFor, recoveryText, sampleAt, type AttackKind, type AttackNode, type AttackRun, type TargetState } from "../../lib/attack";
 import type { CampaignStage } from "./useCampaign";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
@@ -12,7 +12,7 @@ const targetCopy: Record<TargetState, string> = {
   secure: "All core services within SLO.",
   degraded: "Elevated queueing and latency.",
   critical: "SLO breached; requests failing.",
-  offline: "Data core unreachable.",
+  offline: "Target unreachable.",
 };
 
 const threatLabel = (threat: number) => {
@@ -98,6 +98,8 @@ export function AttackRuntime({
   const isFlood = scenario.id === "ddos" || scenario.id === "synflood";
   const exposureValue = isFlood ? sample.botsActive : sample.compromised;
   const exposurePct = Math.min(100, (exposureValue / run.config.scale) * 100);
+  // A SYN flood is aimed at the API tier, everything else at the data core (Model.victim in attacksim.py).
+  const victim = run.topology.nodes.find((node) => node.id === (scenario.id === "synflood" ? "api" : "dc"));
   const targetTone: BadgeTone = sample.targetState === "secure" ? "good" : sample.targetState === "degraded" ? "warn" : "bad";
 
   return (
@@ -163,7 +165,7 @@ export function AttackRuntime({
             <PanelTitle title="Target posture" action={<StateBadge className="attack-status" tone={targetTone} label={sample.targetState} />} tone="soc" />
             <div className="attack-target">
               <div className={`attack-target-mark tone-${targetTone}`}>{sample.targetState === "secure" ? <CircleCheck size={22} /> : <TriangleAlert size={22} />}</div>
-              <div><strong>DC-CORE</strong><span>{empty ? "Nothing has run yet." : targetCopy[sample.targetState]}</span></div>
+              <div><strong>{victim?.label}</strong><span>{empty ? "Nothing has run yet." : targetCopy[sample.targetState]}</span></div>
             </div>
             <div className="attack-threat-big">
               <div className={`attack-threat-value tone-${threat >= 68 ? "bad" : threat >= 42 ? "warn" : "good"}`}>{threat}<small>/100</small></div>
@@ -211,8 +213,8 @@ export function AttackRuntime({
               { label: "Peak impact", value: run.config.kind === "exfil" ? `${run.summary.peakImpact.toFixed(1)} GB` : `${run.summary.peakImpact.toFixed(0)}${scenario.impactUnit}` },
               { label: "Time over capacity", value: `${run.summary.timeAboveCapacity.toFixed(1)}s` },
               { label: isFlood ? "Peak botnet" : "Peak compromised", value: compact(run.summary.peakCompromised) },
-              { label: "Peak blocking", value: `${run.summary.blockedPct.toFixed(0)}%` },
-              { label: "Recovery from peak", value: run.summary.recoverySeconds === null ? "not reached" : `${run.summary.recoverySeconds.toFixed(1)}s` },
+              { label: scenario.blockedLabel, value: `${run.summary.blockedPct.toFixed(0)}%` },
+              { label: "Recovery from peak", value: recoveryText(run.summary.recoverySeconds, (seconds) => `${seconds.toFixed(1)}s`) },
             ]} />
           </section>
         </aside>

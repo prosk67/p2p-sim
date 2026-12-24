@@ -19,3 +19,39 @@ config/peers.tailnet.yaml
 /tmp/verify/
 .claude/skills/partition-host-lifecycle/.tools/
 .claude/skills/partition-host-lifecycle/.runs/
+
+# Editor and IDE settings
+.vscode/
+.idea/
+.zed/
+.fleet/
+*.code-workspace
+*.sublime-project
+*.sublime-workspace
+.nvim.lua
+.nvimrc
+.exrc
+Session.vim
+*.swp
+*.swo
+
+# Coding-agent settings and state. The shared project skills under
+# .claude/skills/, .agents/playbooks/, .claude/pstack-models.md and CLAUDE.md
+# stay tracked.
+.claude/settings.json
+.claude/settings.local.json
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.mcp.json
+.superpowers/
+CLAUDE.local.md
+.agents/*
+!.agents/playbooks/
+.codex/
+.cursor/
+.cursorrules
+.cursorignore
+.gemini/
+.opencode/
+.windsurf/
+.aider*
