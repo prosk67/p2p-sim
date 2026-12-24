@@ -65,6 +65,11 @@ describe("attack figures on the pages", () => {
     }
   });
 
+  it("names the asset a campaign is aimed at", () => {
+    expect(livePage("synflood")).toContain("|Target posture|secure|API|");
+    expect(livePage("ddos")).toContain("|Target posture|secure|DC-CORE|");
+  });
+
   it("counts real workstations, and blocked traffic only where there is any", () => {
     const totals = (kind: AttackKind) => {
       const of = metrics(kind);

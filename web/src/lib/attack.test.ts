@@ -158,6 +158,11 @@ describe("attackRun", () => {
     expect(attackRun(config, FLOOD, 0.5, { ...SUMMARY, recoverySeconds: 153 }).summary.recoverySeconds).toBe(1);
   });
 
+  it("sums up the blocked share since the start, not its highest reading", () => {
+    const filtered = [sample(0), sample(0.5, { blocked: 70, blockedTotal: 9 }), sample(1, { blocked: 60, blockedTotal: 12 })];
+    expect(attackRun(config, filtered, 0.5, null).summary.blockedPct).toBe(12);
+  });
+
   it("reports no restoration when service was up at the worst moment", () => {
     const quiet = [sample(0), sample(0.5, { threat: 40 }), sample(1, { threat: 20 })];
     const run = attackRun(config, quiet, 0.5, { ...SUMMARY, recoverySeconds: 0 });

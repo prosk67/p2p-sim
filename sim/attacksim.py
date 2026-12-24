@@ -923,7 +923,9 @@ class Sampler:
             threat = load_ratio * 36 + impact * 0.4 + (100 - availability) * 0.8
 
         totals = self.totals
-        senders = model.bots if model.flood else model.endpoints
+        # What the defenders could block: a flood's bursts, or the stolen chunks
+        # leaving the file server. A worm's scans are stopped by isolation.
+        senders = model.bots if model.flood else model.endpoints if kind == "worm" else [model.files]
         customers = (model.edges or front) if model.flood else front
         for token, row in named.items():
             totals["events"] += row["events"]
@@ -937,6 +939,11 @@ class Sampler:
                 totals["legit_served"] += row["served"]
                 totals["legit_failed"] += row["failed"]
 
+        blocked_total = blocked  # isolated hosts stay isolated
+        if kind != "worm":
+            sent = totals["attack_sent"]
+            blocked_total = 100 * totals["attack_blocked"] / sent if sent else 0.0
+
         log = sorted(([t, model.order.index(token), level, text]
                       for token, row in rows.items() for t, level, text in row[len(ROW) + 1]))
         r = lambda value: round(value, 4)  # noqa: E731
@@ -946,6 +953,7 @@ class Sampler:
             "loadRatio": r(load_ratio), "impact": r(impact), "impactPct": r(impact_pct),
             "latencyMs": r(self.latency * 1000), "availability": r(availability),
             "compromised": r(compromised), "botsActive": r(bots_active), "blocked": r(blocked),
+            "blockedTotal": r(blocked_total),
             "targetState": _target_state(load_ratio, availability, target_compromise),
             "events": totals["events"],
             "log": [{"t": t, "level": level, "node": model.order[index], "text": text} for t, index, level, text in log],
@@ -1001,13 +1009,11 @@ def summarize(sc: dict, samples: list[dict]) -> dict:
     peak_load_ratio = 0.0
     peak_impact = 0.0
     peak_compromised = 0.0
-    blocked_pct = 0.0
     time_above_capacity = 0.0
     for sample in samples:
         peak_load_ratio = max(peak_load_ratio, sample["loadRatio"])
         peak_impact = max(peak_impact, sample["impact"])
         peak_compromised = max(peak_compromised, sample["compromised"])
-        blocked_pct = max(blocked_pct, sample["blocked"])
         if sample["loadRatio"] > 1:
             time_above_capacity += sc["step"]
     peak_index = worst_index(samples)
@@ -1025,7 +1031,7 @@ def summarize(sc: dict, samples: list[dict]) -> dict:
         "timeAboveCapacity": time_above_capacity,
         "recoverySeconds": recovery_seconds,
         "exfiltratedGb": samples[-1]["impact"] if sc["kind"] == "exfil" and samples else 0.0,
-        "blockedPct": blocked_pct,
+        "blockedPct": samples[-1]["blockedTotal"],
     }
 
 

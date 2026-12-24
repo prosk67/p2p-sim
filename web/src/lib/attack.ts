@@ -448,7 +448,10 @@ export interface AttackSample {
   availability: number;
   compromised: number;
   botsActive: number;
+  /** Share stopped over the last two seconds; for a worm, hosts isolated so far. */
   blocked: number;
+  /** The same share since the start. Older stored runs have none. */
+  blockedTotal?: number;
   targetState: TargetState;
   nodes: Record<string, NodeState>;
   /** Events simulated since the start, and what assets reported since the last sample. Older stored runs have neither. */
@@ -640,7 +643,7 @@ function summarize(samples: AttackSample[], step: number, kind: AttackKind): Att
     result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
     result.peakImpact = Math.max(result.peakImpact, sample.impact);
     result.peakCompromised = Math.max(result.peakCompromised, sample.compromised);
-    result.blockedPct = Math.max(result.blockedPct, sample.blocked);
+    result.blockedPct = sample.blockedTotal ?? Math.max(result.blockedPct, sample.blocked);
     if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
   if (!worst) return result;
