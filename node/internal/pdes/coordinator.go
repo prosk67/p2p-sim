@@ -798,11 +798,12 @@ func (m *Manager) runBaseline(ctx context.Context, run *Run, distributed json.Ra
 	}
 	id := run.ID + "-baseline"
 	peer := peers.Peer{ID: m.selfID}
+	// Opening the worker counts, as it does in the split's wall time.
+	start := time.Now()
 	if err := m.open(ctx, peer, id, OpenRequest{Scenario: run.Scenario, Plan: plan, Part: 0, Seed: run.Seed, MetricsOnly: true}); err != nil {
 		m.setFailed(run, fmt.Errorf("open baseline: %w", err))
 		return
 	}
-	start := time.Now()
 	for _, until := range baselineSlices(scenarioDuration(run.Scenario), scenarioOffered(run.Scenario)) {
 		if _, err := m.step(ctx, peer, id, StepRequest{Until: until, Inbound: []ArrivalRecord{}}); err != nil {
 			_ = m.delete(peer, id)
