@@ -576,7 +576,9 @@ export function attackRun(config: AttackConfig, samples: AttackSample[], step: n
     paths: buildAttackPaths(topology.nodes, topology.links)[ATTACK_ORDER.indexOf(config.kind)],
     samples,
     events: buildEvents(samples, scenario, config, topology.nodes, summary !== null),
-    summary: summary ?? summarize(samples, step, config.kind),
+    // Runs stored before the worst moment was corrected counted recovery from an
+    // earlier one, so it is always worked out from the samples.
+    summary: summary ? { ...summary, recoverySeconds: recoverySeconds(samples) } : summarize(samples, step, config.kind),
     step,
   };
 }
@@ -598,11 +600,32 @@ export function worstSample(samples: AttackSample[]): AttackSample | null {
   return worst;
 }
 
+const serviceUp = (sample: AttackSample) => sample.loadRatio < 0.95 && sample.availability > 99;
+
+/** The first sample from the worst moment on with service up; the worst one itself if service never suffered then. */
+function recoveredSample(samples: AttackSample[]): AttackSample | null {
+  const worst = worstSample(samples);
+  return worst && (samples.find((sample) => sample.t >= worst.t && serviceUp(sample)) ?? null);
+}
+
+function recoverySeconds(samples: AttackSample[]): number | null {
+  const worst = worstSample(samples);
+  const recovered = recoveredSample(samples);
+  return worst && recovered ? recovered.t - worst.t : null;
+}
+
+/** Recovery in words. 0 means service was up at the worst moment, as in a quiet theft, so nothing recovered. */
+export function recoveryText(seconds: number | null, format: (seconds: number) => string): string {
+  if (seconds === null) return "Not reached";
+  return seconds === 0 ? "Service was up" : format(seconds);
+}
+
 /**
- * Real hosts that fell; null for a flood, which infects none. totals.infections
- * counts simulated hosts, each of which may stand for several real ones.
+ * Real workstations that fell, servers not included; null for a flood, which
+ * infects none. totals.infections counts simulated hosts, each of which may
+ * stand for several real ones.
  */
-export function hostsInfected(metrics: AttackMetrics): number | null {
+export function workstationsInfected(metrics: AttackMetrics): number | null {
   return metrics.kind === "worm" || metrics.kind === "exfil" ? Math.round(metrics.summary.peakCompromised) : null;
 }
 
@@ -621,9 +644,8 @@ function summarize(samples: AttackSample[], step: number, kind: AttackKind): Att
     if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
   if (!worst) return result;
-  const recovery = samples.find((sample) => sample.t >= worst.t && sample.loadRatio < 0.95 && sample.availability > 99);
   result.peakThreat = worst.threat;
-  result.recoverySeconds = recovery ? recovery.t - worst.t : null;
+  result.recoverySeconds = recoverySeconds(samples);
   if (kind === "exfil") result.exfiltratedGb = samples[samples.length - 1].impact;
   return result;
 }
@@ -647,8 +669,8 @@ function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: 
   const peak = finished ? worstSample(samples) : null;
   if (peak) {
     if (peak.threat > 0) events.push({ t: peak.t, level: "critical", text: `Worst moment: threat index ${peak.threat.toFixed(0)}` });
-    const recovery = samples.find((sample) => sample.t > peak.t && sample.loadRatio < 0.95 && sample.availability > 99);
-    if (recovery) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });
+    const recovery = recoveredSample(samples);
+    if (recovery && recovery.t > peak.t) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });
   }
   return events.sort((a, b) => a.t - b.t);
 }

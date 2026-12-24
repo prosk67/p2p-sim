@@ -4,7 +4,7 @@ import {
 import { AttackMap } from "../AttackMap";
 import { PanelTitle, StatStrip } from "../PagePrimitives";
 import { StateBadge, type BadgeTone } from "../RunBits";
-import { compact, percent, phaseFor, sampleAt, type AttackKind, type AttackNode, type AttackRun, type TargetState } from "../../lib/attack";
+import { compact, percent, phaseFor, recoveryText, sampleAt, type AttackKind, type AttackNode, type AttackRun, type TargetState } from "../../lib/attack";
 import type { CampaignStage } from "./useCampaign";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
@@ -212,7 +212,7 @@ export function AttackRuntime({
               { label: "Time over capacity", value: `${run.summary.timeAboveCapacity.toFixed(1)}s` },
               { label: isFlood ? "Peak botnet" : "Peak compromised", value: compact(run.summary.peakCompromised) },
               { label: scenario.blockedLabel, value: `${run.summary.blockedPct.toFixed(0)}%` },
-              { label: "Recovery from peak", value: run.summary.recoverySeconds === null ? "not reached" : `${run.summary.recoverySeconds.toFixed(1)}s` },
+              { label: "Recovery from peak", value: recoveryText(run.summary.recoverySeconds, (seconds) => `${seconds.toFixed(1)}s`) },
             ]} />
           </section>
         </aside>
