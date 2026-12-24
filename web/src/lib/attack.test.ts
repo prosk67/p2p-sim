@@ -256,12 +256,39 @@ describe("wire scenario and remote metrics", () => {
     expect(workstationsInfected(metrics("exfil"))).toBe(8921);
     expect(workstationsInfected(metrics("worm"))).toBe(8921);
     expect(workstationsInfected(metrics("ddos"))).toBeNull();
+    // Rebuilt hosts leave the peak, but they did fall.
+    const rebuilt = metrics("worm");
+    expect(workstationsInfected({ ...rebuilt, totals: { ...rebuilt.totals!, workstations_infected: 9500 } })).toBe(9500);
   });
 
   it("still draws runs stored before samples carried a log", () => {
     const old = FLOOD.map(({ log: _log, events: _events, ...rest }) => rest);
     const run = attackRunFromMetrics(config, { kind: "ddos", duration: 30, step: 0.5, samples: old, summary: SUMMARY });
     expect(run.events.map((event) => event.text).join("\n")).toContain("Capacity exceeded");
+  });
+});
+
+describe("detection time", () => {
+  it("moves the defenders' phases, and only those", () => {
+    const starts = (detect: number) => Object.fromEntries(
+      attackRun(normalizeConfig({ kind: "ddos", detect }), [], 0.5, null).scenario.phases.map((phase) => [phase.id, phase.at]));
+    expect(starts(0.4)).toEqual({ recon: 0, arming: 0.1, flood: 0.2, detect: 0.4, scrub: 0.52, recover: 0.86 });
+    expect(starts(0.58)).toEqual({ recon: 0, arming: 0.1, flood: 0.2, detect: 0.58, scrub: 0.7, recover: 0.86 });
+  });
+
+  it("sends the node its phases in order, inside the campaign, for every allowed time", () => {
+    for (const kind of ATTACK_ORDER) for (const detect of [0, 0.25, 0.4, 0.72, 1]) {
+      const wire = buildAttackScenario(normalizeConfig({ kind, detect }));
+      const starts = wire.phases.map((phase) => phase.at);
+      expect(starts).toEqual([...starts].sort((a, b) => a - b));
+      expect(starts[starts.length - 1]).toBeLessThan(1);
+      expect(wire.detect).toBeGreaterThanOrEqual(0.25);
+      expect(wire.detect).toBeLessThanOrEqual(0.72);
+    }
+  });
+
+  it("starts from the default of the campaign", () => {
+    for (const kind of ATTACK_ORDER) expect(normalizeConfig({ kind }).detect).toBe(getScenario(kind).defaultDetect);
   });
 });
 

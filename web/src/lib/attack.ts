@@ -16,6 +16,8 @@ export interface AttackPhase {
   label: string;
   /** Start of the phase as a fraction of the campaign. */
   at: number;
+  /** A phase of the defenders: it moves with the detection time. */
+  response?: boolean;
 }
 
 export interface AttackScenario {
@@ -37,6 +39,8 @@ export interface AttackScenario {
   defaultScale: number;
   defaultIntensity: number;
   defaultCapacity: number;
+  /** When the defenders react, as a fraction of the campaign. Same values as DETECT in attacksim.py. */
+  defaultDetect: number;
   phases: AttackPhase[];
 }
 
@@ -62,12 +66,13 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     defaultScale: 48_000,
     defaultIntensity: 5,
     defaultCapacity: 40,
+    defaultDetect: 0.58,
     phases: [
       { id: "recon", label: "Reconnaissance", at: 0 },
       { id: "arming", label: "Botnet arming", at: 0.1 },
       { id: "flood", label: "Volumetric flood", at: 0.2 },
-      { id: "detect", label: "Detection", at: 0.58 },
-      { id: "scrub", label: "Scrubbing", at: 0.7 },
+      { id: "detect", label: "Detection", at: 0.58, response: true },
+      { id: "scrub", label: "Scrubbing", at: 0.7, response: true },
       { id: "recover", label: "Recovery", at: 0.86 },
     ],
   },
@@ -90,12 +95,13 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     defaultScale: 32_000,
     defaultIntensity: 5,
     defaultCapacity: 8,
+    defaultDetect: 0.55,
     phases: [
       { id: "recon", label: "Reconnaissance", at: 0 },
       { id: "swarm", label: "Proxy swarm", at: 0.12 },
       { id: "flood", label: "Connection flood", at: 0.22 },
-      { id: "detect", label: "Detection", at: 0.55 },
-      { id: "limit", label: "Rate limiting", at: 0.66 },
+      { id: "detect", label: "Detection", at: 0.55, response: true },
+      { id: "limit", label: "Rate limiting", at: 0.66, response: true },
       { id: "recover", label: "Recovery", at: 0.84 },
     ],
   },
@@ -105,7 +111,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     codename: "OP. RED THREAD",
     tagline: "Self-propagating lateral movement across the estate.",
     description:
-      "A worm enters through a workstation and spreads over SMB and stolen credentials. It reaches the domain controller, encrypts file shares, and forces isolation of whole VLANs before containment takes hold.",
+      "A worm enters through a workstation and spreads over SMB and stolen credentials. It reaches the domain controller, encrypts file shares, and forces isolation of whole VLANs. An isolated host serves nobody until it comes back rebuilt.",
     severity: "critical",
     unit: "hosts/s",
     scaleLabel: "Exposed hosts",
@@ -118,13 +124,14 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     defaultScale: 12_000,
     defaultIntensity: 5,
     defaultCapacity: 260,
+    defaultDetect: 0.64,
     phases: [
       { id: "access", label: "Initial access", at: 0 },
       { id: "foothold", label: "Foothold", at: 0.1 },
       { id: "lateral", label: "Lateral movement", at: 0.22 },
       { id: "escalate", label: "Domain escalation", at: 0.5 },
-      { id: "contain", label: "Containment", at: 0.64 },
-      { id: "recover", label: "Recovery", at: 0.86 },
+      { id: "contain", label: "Containment", at: 0.64, response: true },
+      { id: "recover", label: "Recovery", at: 0.86, response: true },
     ],
   },
   exfil: {
@@ -146,19 +153,31 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     defaultScale: 9_000,
     defaultIntensity: 5,
     defaultCapacity: 2.5,
+    defaultDetect: 0.7,
     phases: [
       { id: "access", label: "Foothold", at: 0 },
       { id: "discover", label: "Discovery", at: 0.12 },
       { id: "collect", label: "Collection", at: 0.28 },
       { id: "exfil", label: "Exfiltration", at: 0.42 },
-      { id: "detect", label: "Detection", at: 0.7 },
-      { id: "block", label: "Blocked", at: 0.84 },
+      { id: "detect", label: "Detection", at: 0.7, response: true },
+      { id: "block", label: "Blocked", at: 0.84, response: true },
     ],
   },
 };
 
 export function getScenario(kind: AttackKind): AttackScenario {
   return ATTACK_SCENARIOS[kind];
+}
+
+/** The scenario with the defenders' phases moved to the campaign's detection time. */
+function scenarioFor(config: Pick<AttackConfig, "kind" | "detect">): AttackScenario {
+  const scenario = getScenario(config.kind);
+  const shift = config.detect - scenario.defaultDetect;
+  if (shift === 0) return scenario;
+  const phases = scenario.phases
+    .map((phase) => (phase.response ? { ...phase, at: Math.round((phase.at + shift) * 1000) / 1000 } : phase))
+    .sort((a, b) => a.at - b.at);
+  return { ...scenario, phases };
 }
 
 // ---------------------------------------------------------------------------
@@ -208,9 +227,14 @@ export interface AttackConfig {
   intensity: number;
   capacity: number;
   defense: number;
+  /** When the defenders react, as a fraction of the campaign. */
+  detect: number;
 }
 
 export const DEFAULT_DURATION = 300;
+/** Detection times that keep every phase inside the campaign and in a sensible order. */
+export const MIN_DETECT = 0.25;
+export const MAX_DETECT = 0.72;
 export const SAMPLE_STEP = 0.5;
 export const MIN_SCALE = 500;
 export const MAX_SCALE = 200_000;
@@ -227,6 +251,7 @@ export function normalizeConfig(raw: Partial<AttackConfig> & { kind: AttackKind 
     intensity: Math.max(1, Math.min(10, finite(raw.intensity, scenario.defaultIntensity))),
     capacity: Math.max(0.05, Math.min(scenario.defaultCapacity * 8, finite(raw.capacity, scenario.defaultCapacity))),
     defense: Math.max(0, Math.min(100, finite(raw.defense, 60))),
+    detect: Math.max(MIN_DETECT, Math.min(MAX_DETECT, finite(raw.detect, scenario.defaultDetect))),
   };
 }
 
@@ -512,6 +537,8 @@ export interface AttackScenarioWire {
   intensity: number;
   capacity: number;
   defense: number;
+  /** Runs stored before this was a setting have none: they used the default. */
+  detect?: number;
   phases: AttackPhaseSpec[];
   nodes: AttackNodeSpec[];
 }
@@ -525,6 +552,8 @@ export interface AttackTotals {
   legit_served: number;
   legit_failed: number;
   infections: number;
+  /** Real workstations that fell, rebuilt or not. Older stored runs have none. */
+  workstations_infected?: number;
 }
 
 /** Metrics returned by attacksim.py (single worker or merged PDES). */
@@ -538,7 +567,7 @@ export interface AttackMetrics {
 }
 
 export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {
-  const scenario = getScenario(config.kind);
+  const scenario = scenarioFor(config);
   const topology = buildTopology(config.seed, config.scale);
   return {
     kind: config.kind,
@@ -549,6 +578,7 @@ export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {
     intensity: config.intensity,
     capacity: config.capacity,
     defense: config.defense,
+    detect: config.detect,
     phases: scenario.phases.map((phase) => ({ id: phase.id, at: phase.at })),
     nodes: topology.nodes.map((node, index) => ({
       id: node.id,
@@ -570,7 +600,7 @@ export function idleSample(config: AttackConfig): AttackSample {
 
 /** What the page draws for the samples received so far; summary is the node's own once it has finished. */
 export function attackRun(config: AttackConfig, samples: AttackSample[], step: number, summary: AttackSummary | null): AttackRun {
-  const scenario = getScenario(config.kind);
+  const scenario = scenarioFor(config);
   const topology = buildTopology(config.seed, config.scale);
   return {
     config,
@@ -629,7 +659,9 @@ export function recoveryText(seconds: number | null, format: (seconds: number) =
  * stand for several real ones.
  */
 export function workstationsInfected(metrics: AttackMetrics): number | null {
-  return metrics.kind === "worm" || metrics.kind === "exfil" ? Math.round(metrics.summary.peakCompromised) : null;
+  if (metrics.kind !== "worm" && metrics.kind !== "exfil") return null;
+  // Before hosts could be rebuilt, the peak was everyone who fell.
+  return metrics.totals?.workstations_infected ?? Math.round(metrics.summary.peakCompromised);
 }
 
 /** The summary of an unfinished campaign, as attacksim.py computes it at the end. */

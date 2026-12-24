@@ -445,3 +445,38 @@ def test_the_blocked_share_covers_the_whole_attack(kind):
     assert summary["blockedPct"] == pytest.approx(100 * totals["attack_blocked"] / totals["attack_sent"], abs=1e-3)
     # Filtering starts late, so far less is stopped than while it is at full strength.
     assert 0 < summary["blockedPct"] < max(sample["blocked"] for sample in metrics["samples"])
+
+
+def test_earlier_detection_limits_the_damage():
+    def run(kind, detect):
+        return run_replication(_campaign(kind, detect=detect), 1)["metrics"]
+    for kind in ("ddos", "synflood"):
+        early, late = (sum(s["impact"] for s in run(kind, detect)["samples"]) for detect in (0.3, 0.7))
+        assert early < late, kind
+    assert run("exfil", 0.3)["summary"]["exfiltratedGb"] < run("exfil", 0.7)["summary"]["exfiltratedGb"]
+    worm = [run("worm", detect)["totals"]["workstations_infected"] for detect in (0.3, 0.7)]
+    assert worm[0] < worm[1]
+
+
+@pytest.mark.parametrize("kind", ["ddos", "synflood", "worm", "exfil"])
+def test_a_scenario_without_a_detection_time_uses_the_default_of_its_kind(kind):
+    default = {"ddos": 0.58, "synflood": 0.55, "worm": 0.64, "exfil": 0.70}[kind]
+    assert run_replication(_campaign(kind), 1)["metrics"] == run_replication(_campaign(kind, detect=default), 1)["metrics"]
+
+
+def test_isolated_workstations_serve_nobody_until_they_are_rebuilt():
+    # Everything is isolated at once at 18 s, and is back 0.22 * 60 s later, clean and immune.
+    metrics = run_replication(_campaign("worm", defense=100, detect=0.3, capacity=1e6), 1)["metrics"]
+    at = {sample["t"]: sample for sample in metrics["samples"]}
+    assert at[17.5]["availability"] > 50 and at[17.5]["compromised"] > 0
+    assert at[25]["availability"] == 0 and at[25]["blocked"] == 100
+    assert at[40]["availability"] == 100 and at[40]["compromised"] == 0
+    assert at[60]["compromised"] == 0 and at[60]["blocked"] == 100
+    assert metrics["summary"]["blockedPct"] == 100
+    # The hosts that fell are still counted after they were rebuilt.
+    assert metrics["totals"]["workstations_infected"] == max(s["compromised"] for s in metrics["samples"]) > 0
+
+
+def test_workstations_are_counted_in_real_hosts():
+    metrics = run_replication(_campaign("exfil", scale=9_000), 1)["metrics"]
+    assert metrics["totals"]["workstations_infected"] == round(metrics["samples"][-1]["compromised"]) > 3_000

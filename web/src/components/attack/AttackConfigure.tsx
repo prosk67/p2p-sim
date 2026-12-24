@@ -1,7 +1,7 @@
 import { Bug, CloudLightning, Crosshair, Database, RotateCcw } from "lucide-react";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import {
-  ATTACK_ORDER, ATTACK_SCENARIOS, compact,
+  ATTACK_ORDER, ATTACK_SCENARIOS, DEFAULT_DURATION, MAX_DETECT, MIN_DETECT, compact,
   type AttackKind, type AttackScenario,
 } from "../../lib/attack";
 import { Button } from "@/components/ui/button";
@@ -41,20 +41,22 @@ interface Props {
   intensity: number;
   capacity: number;
   defense: number;
+  detect: number;
   seed: number;
   onKind: (kind: AttackKind) => void;
   onScale: (value: number) => void;
   onIntensity: (value: number) => void;
   onCapacity: (value: number) => void;
   onDefense: (value: number) => void;
+  onDetect: (value: number) => void;
   onSeed: (value: number) => void;
   onReset: () => void;
 }
 
 /** Scenario picker, campaign description and the primary tuning sliders. */
 export function AttackConfigure({
-  kind, scenario, scale, intensity, capacity, defense, seed,
-  onKind, onScale, onIntensity, onCapacity, onDefense, onSeed, onReset,
+  kind, scenario, scale, intensity, capacity, defense, detect, seed,
+  onKind, onScale, onIntensity, onCapacity, onDefense, onDetect, onSeed, onReset,
 }: Props) {
   const capacityStep = kind === "worm" ? 5 : kind === "ddos" ? 1 : 0.1;
   const moveScenario = (event: KeyboardEvent<HTMLButtonElement>, current: AttackKind) => {
@@ -103,6 +105,8 @@ export function AttackConfigure({
         <RangeControl label={scenario.capacityLabel} value={capacity} display={`${compact(capacity, 1)} ${scenario.unit}`}
           min={capacityStep} max={scenario.defaultCapacity * 4} step={capacityStep} onChange={onCapacity} />
         <RangeControl label="Defensive posture" value={defense} display={`${defense}%`} min={0} max={100} step={5} onChange={onDefense} />
+        <RangeControl label="Detection time" value={detect} display={`${Math.round(detect * DEFAULT_DURATION)} s in`}
+          min={MIN_DETECT} max={MAX_DETECT} step={0.01} onChange={onDetect} />
         <label className="attack-seed">
           <span>Campaign seed</span>
           <div>
