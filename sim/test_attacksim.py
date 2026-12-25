@@ -20,6 +20,7 @@ from attacksim import (
     report_bytes,
     run_replication,
     stream_campaign,
+    summarize,
     validate,
 )
 
@@ -569,6 +570,31 @@ def test_summary_describes_the_samples():
     assert summary["peakLoadRatio"] == max(sample["loadRatio"] for sample in samples)
     assert summary["recoverySeconds"] is None or summary["recoverySeconds"] >= 0
     assert samples[-1]["events"] == metrics["totals"]["events"]
+
+
+# u: service is up. d: it is down. D: down, at the worst moment. The same cases, with
+# the same results, are in web/src/lib/attack.test.ts.
+@pytest.mark.parametrize("shape, seconds", [
+    ("uuuuuuuuuu", 0),  # never failed
+    ("uuDduuuuuu", 1),  # back for good
+    ("uuDduddddd", None),  # one good sample, then down to the end
+    ("uuDuuduuuu", 2),  # a dip after the first return
+    ("uuDdddduuu", None),  # back too late to call it settled
+    ("uuDuuuuuud", None),  # down at the last sample
+])
+def test_recovery_means_that_service_stayed_up(shape, seconds):
+    samples = [{"t": index / 2, "loadRatio": 0.2, "availability": 100 if mark == "u" else 50,
+                "threat": {"u": 0, "d": 60, "D": 90}[mark], "impact": 0, "compromised": 0, "blockedTotal": 0}
+               for index, mark in enumerate(shape)]
+    assert summarize({"kind": "ddos", "duration": 30, "step": 0.5}, samples)["recoverySeconds"] == seconds
+
+
+def test_recovery_counts_from_the_worst_moment_without_service():
+    # A theft may be most threatening after its load has dropped.
+    samples = [{"t": t, "loadRatio": load, "availability": 100, "threat": threat, "impact": 0, "compromised": 0, "blockedTotal": 0}
+               for t, load, threat in [(0, 0.1, 0), (1, 1.5, 50), (2, 1.2, 40), (3, 0.5, 60), (4, 0.5, 60), (5, 0.5, 60)]]
+    summary = summarize({"kind": "exfil", "duration": 30, "step": 1}, samples)
+    assert (summary["peakThreat"], summary["recoverySeconds"]) == (60, 2)
 
 
 def test_time_over_capacity_counts_a_short_last_interval_at_its_length():

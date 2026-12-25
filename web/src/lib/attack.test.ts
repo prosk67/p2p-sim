@@ -19,7 +19,7 @@ const FLOOD = [
   sample(1, { loadRatio: 1.4, threat: 60, impact: 20, blocked: 10, log: [{ t: 0.93, level: "critical", node: "dc", text: "queue is full; traffic is being dropped" }] }),
   sample(1.5, { loadRatio: 2.1, threat: 90, impact: 70, availability: 30, blocked: 40 }),
   sample(2, { loadRatio: 0.9, threat: 40, availability: 80, blocked: 80 }),
-  sample(2.5, { loadRatio: 0.3, threat: 5, blocked: 80 }),
+  ...[2.5, 3, 3.5, 4].map((t) => sample(t, { loadRatio: 0.3, threat: 5, blocked: 80 })),
 ];
 
 const SUMMARY: AttackSummary = {
@@ -143,7 +143,7 @@ describe("attackRun", () => {
     const saturated = [
       sample(0), sample(0.5, { loadRatio: 1.5, threat: 100, availability: 60 }),
       sample(1, { loadRatio: 2.2, threat: 100, availability: 40 }), sample(1.5, { loadRatio: 1.6, threat: 100, availability: 55 }),
-      sample(2), sample(2.5),
+      ...[2, 2.5, 3, 3.5].map((t) => sample(t)),
     ];
     expect(worstSample(saturated)?.t).toBe(1);
     expect(worstSample([])).toBeNull();
@@ -172,6 +172,24 @@ describe("attackRun", () => {
     expect(recoveryText(30.5, String)).toBe("30.5");
   });
 
+  // u: service is up. d: it is down. D: down, at the worst moment. The same cases, with
+  // the same results, are in sim/test_attacksim.py.
+  it.each([
+    ["never failed", "uuuuuuuuuu", 0],
+    ["back for good", "uuDduuuuuu", 1],
+    ["one good sample, then down to the end", "uuDduddddd", null],
+    ["a dip after the first return", "uuDuuduuuu", 2],
+    ["back too late to call it settled", "uuDdddduuu", null],
+    ["down at the last sample", "uuDuuuuuud", null],
+  ])("recovery means that service stayed up: %s", (_name, shape, seconds) => {
+    const samples = [...shape].map((mark, index) => sample(index / 2, mark === "u" ? {} : { availability: 50, threat: mark === "D" ? 90 : 60 }));
+    const run = attackRun(config, samples, 0.5, SUMMARY);
+    expect(run.summary.recoverySeconds).toBe(seconds);
+    expect(attackRun(config, samples, 0.5, null).summary.recoverySeconds).toBe(seconds);
+    const restored = run.events.filter((event) => event.text.startsWith("Service restored")).map((event) => event.t);
+    expect(restored).toEqual(seconds ? [1 + seconds] : []);
+  });
+
   it("counts a short last interval over capacity at its length, in stored runs too", () => {
     const samples = [sample(0), sample(2, { loadRatio: 2 }), sample(3, { loadRatio: 2 })];
     expect(attackRun(config, samples, 2, null).summary.timeAboveCapacity).toBe(3);
@@ -191,7 +209,7 @@ describe("attackRun", () => {
     const run = attackRun(config, FLOOD, 0.5, null);
     expect(sampleAt(run, -100).t).toBe(0);
     expect(sampleAt(run, 1.1).t).toBe(1);
-    expect(sampleAt(run, 1_000_000).t).toBe(2.5);
+    expect(sampleAt(run, 1_000_000).t).toBe(4);
   });
 });
 
@@ -209,7 +227,7 @@ describe("applyAttackEvents", () => {
     const paused = applyAttackEvents(initialAttackLive, [meta(), ...samplesOf(FLOOD.slice(0, 3))]);
     const resumed = applyAttackEvents(paused, [meta(1), ...samplesOf(FLOOD)]);
     expect(resumed.samples).toEqual(FLOOD);
-    expect(resumed.frontier).toBe(2.5);
+    expect(resumed.frontier).toBe(4);
   });
 
   it("reports a node's error and keeps what it had simulated", () => {

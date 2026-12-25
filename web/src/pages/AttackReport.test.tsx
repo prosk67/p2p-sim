@@ -16,7 +16,8 @@ const sample = (t: number, more: Partial<AttackSample> = {}): AttackSample => ({
 /** Threat is at its limit from 0.5 s to 1.5 s, load is heaviest at 1 s, and service is back at 2 s. */
 const SAMPLES = [
   sample(0), sample(0.5, { threat: 100, loadRatio: 1.5, availability: 60 }), sample(1, { threat: 100, loadRatio: 2.2, availability: 40 }),
-  sample(1.5, { threat: 100, loadRatio: 1.6, availability: 55 }), sample(2),
+  sample(1.5, { threat: 100, loadRatio: 1.6, availability: 55 }),
+  ...[2, 2.5, 3, 3.5].map((t) => sample(t)),
 ];
 
 /** As an older node stored it: recovery is counted from the first sample at the limit. */

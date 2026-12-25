@@ -619,8 +619,8 @@ export function attackRun(config: AttackConfig, samples: AttackSample[], step: n
     events: buildEvents(samples, scenario, config, topology.nodes, summary !== null),
     // Older nodes stored other rules for these two, so they are always worked out from the samples.
     summary: summary
-      ? { ...summary, recoverySeconds: recoverySeconds(samples), timeAboveCapacity: timeAboveCapacity(samples) }
-      : summarize(samples, config.kind),
+      ? { ...summary, recoverySeconds: recovery(samples, config.duration).seconds, timeAboveCapacity: timeAboveCapacity(samples) }
+      : summarize(samples, config),
     step,
   };
 }
@@ -644,16 +644,22 @@ export function worstSample(samples: AttackSample[]): AttackSample | null {
 
 const serviceUp = (sample: AttackSample) => sample.loadRatio < 0.95 && sample.availability > 99;
 
-/** The first sample from the worst moment on with service up; the worst one itself if service never suffered then. */
-function recoveredSample(samples: AttackSample[]): AttackSample | null {
-  const worst = worstSample(samples);
-  return worst && (samples.find((sample) => sample.t >= worst.t && serviceUp(sample)) ?? null);
-}
+/** Service must stay up for this fraction of the campaign to count as recovered; SETTLE in attacksim.py. */
+const SETTLE = 0.05;
 
-function recoverySeconds(samples: AttackSample[]): number | null {
-  const worst = worstSample(samples);
-  const recovered = recoveredSample(samples);
-  return worst && recovered ? recovered.t - worst.t : null;
+/**
+ * From the worst moment without service until service is back for good (`at`):
+ * up in every later sample, for at least SETTLE of the campaign. 0 when
+ * service never failed; null when it has not settled. Same rule as
+ * recovery_seconds in attacksim.py.
+ */
+function recovery(samples: AttackSample[], duration: number): { seconds: number | null; at: number | null } {
+  const down = samples.filter((sample) => !serviceUp(sample));
+  const worst = worstSample(down);
+  if (!worst) return { seconds: samples.length ? 0 : null, at: null };
+  const back = samples[samples.lastIndexOf(down[down.length - 1]) + 1];
+  if (!back || samples[samples.length - 1].t - back.t < SETTLE * duration) return { seconds: null, at: null };
+  return { seconds: back.t - worst.t, at: back.t };
 }
 
 /** How long the samples were over capacity. The last interval may be shorter than a step. */
@@ -661,7 +667,7 @@ function timeAboveCapacity(samples: AttackSample[]): number {
   return samples.reduce((sum, sample, index) => sum + (index && sample.loadRatio > 1 ? sample.t - samples[index - 1].t : 0), 0);
 }
 
-/** Recovery in words. 0 means service was up at the worst moment, as in a quiet theft, so nothing recovered. */
+/** Recovery in words. 0 means service never failed, as in a quiet theft, so nothing recovered. */
 export function recoveryText(seconds: number | null, format: (seconds: number) => string): string {
   if (seconds === null) return "Not reached";
   return seconds === 0 ? "Service was up" : format(seconds);
@@ -679,11 +685,11 @@ export function workstationsInfected(metrics: AttackMetrics): number | null {
 }
 
 /** The summary of an unfinished campaign, as attacksim.py computes it at the end. */
-function summarize(samples: AttackSample[], kind: AttackKind): AttackSummary {
+function summarize(samples: AttackSample[], { kind, duration }: AttackConfig): AttackSummary {
   const worst = worstSample(samples);
   const result: AttackSummary = {
     peakThreat: 0, peakLoadRatio: 0, peakImpact: 0, peakCompromised: 0,
-    timeAboveCapacity: timeAboveCapacity(samples), recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
+    timeAboveCapacity: timeAboveCapacity(samples), recoverySeconds: recovery(samples, duration).seconds, exfiltratedGb: 0, blockedPct: 0,
   };
   for (const sample of samples) {
     result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
@@ -693,7 +699,6 @@ function summarize(samples: AttackSample[], kind: AttackKind): AttackSummary {
   }
   if (!worst) return result;
   result.peakThreat = worst.threat;
-  result.recoverySeconds = recoverySeconds(samples);
   if (kind === "exfil") result.exfiltratedGb = samples[samples.length - 1].impact;
   return result;
 }
@@ -717,8 +722,8 @@ function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: 
   const peak = finished ? worstSample(samples) : null;
   if (peak) {
     if (peak.threat > 0) events.push({ t: peak.t, level: "critical", text: `Worst moment: threat index ${peak.threat.toFixed(0)}` });
-    const recovery = recoveredSample(samples);
-    if (recovery && recovery.t > peak.t) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });
+    const { at } = recovery(samples, config.duration);
+    if (at !== null) events.push({ t: at, level: "success", text: "Service restored: availability above 99%" });
   }
   return events.sort((a, b) => a.t - b.t);
 }

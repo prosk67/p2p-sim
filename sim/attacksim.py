@@ -249,6 +249,7 @@ FLOODS = {
                  "leave": (0.66, 0.84)},
 }
 FILTER_RAMP = 0.14     # the filters reach full strength over this fraction
+SETTLE = 0.05          # service must stay up for this fraction to count as recovered
 REBUILD = 0.22         # an isolated host is back in service after this fraction
 
 
@@ -1119,6 +1120,22 @@ def worst_index(samples: list[dict]) -> int:
     return max(range(len(samples)), key=lambda i: (samples[i]["threat"], samples[i]["loadRatio"]))
 
 
+def recovery_seconds(samples: list[dict], duration: float) -> float | None:
+    """From the worst moment without service until service is back for good: up
+    in every later sample, for at least SETTLE of the campaign. 0 when service
+    never failed; None when it did not settle. Same rule as recovery in
+    web/src/lib/attack.ts."""
+    down = [index for index, sample in enumerate(samples)
+            if sample["loadRatio"] >= 0.95 or sample["availability"] <= 99]
+    if not down:
+        return 0.0
+    back = down[-1] + 1
+    if back == len(samples) or samples[-1]["t"] - samples[back]["t"] < SETTLE * duration:
+        return None
+    worst = down[worst_index([samples[index] for index in down])]
+    return samples[back]["t"] - samples[worst]["t"]
+
+
 def summarize(sc: dict, samples: list[dict]) -> dict:
     peak_load_ratio = 0.0
     peak_impact = 0.0
@@ -1132,20 +1149,13 @@ def summarize(sc: dict, samples: list[dict]) -> dict:
         if sample["loadRatio"] > 1:
             time_above_capacity += sample["t"] - previous
         previous = sample["t"]
-    peak_index = worst_index(samples)
-    peak = samples[peak_index]
-    recovery_seconds = None
-    for sample in samples[peak_index:]:
-        if sample["loadRatio"] < 0.95 and sample["availability"] > 99:
-            recovery_seconds = sample["t"] - peak["t"]
-            break
     return {
-        "peakThreat": peak["threat"],
+        "peakThreat": samples[worst_index(samples)]["threat"],
         "peakLoadRatio": peak_load_ratio,
         "peakImpact": peak_impact,
         "peakCompromised": peak_compromised,
         "timeAboveCapacity": time_above_capacity,
-        "recoverySeconds": recovery_seconds,
+        "recoverySeconds": recovery_seconds(samples, sc["duration"]),
         "exfiltratedGb": samples[-1]["impact"] if sc["kind"] == "exfil" and samples else 0.0,
         "blockedPct": samples[-1]["blockedTotal"],
     }
