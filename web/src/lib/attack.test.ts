@@ -282,9 +282,15 @@ describe("detection time", () => {
       const starts = wire.phases.map((phase) => phase.at);
       expect(starts).toEqual([...starts].sort((a, b) => a - b));
       expect(starts[starts.length - 1]).toBeLessThan(1);
-      expect(wire.detect).toBeGreaterThanOrEqual(0.25);
+      expect(wire.detect).toBeGreaterThanOrEqual(0.29);
       expect(wire.detect).toBeLessThanOrEqual(0.72);
     }
+  });
+
+  it("ends every campaign in the defenders' last phase, even at the earliest detection", () => {
+    const last = (kind: AttackKind) => buildAttackScenario(normalizeConfig({ kind, detect: 0 })).phases.at(-1)?.id;
+    expect(ATTACK_ORDER.map((kind) => [kind, last(kind)])).toEqual(
+      ATTACK_ORDER.map((kind) => [kind, kind === "exfil" ? "block" : "recover"]));
   });
 
   it("starts from the default of the campaign", () => {
