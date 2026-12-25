@@ -66,8 +66,10 @@ from typing import Any, Callable
 
 import simpy
 
-MAX_DURATION = 3600.0
-MAX_STEP = 60.0
+MIN_DURATION, MAX_DURATION = 0.001, 3600.0
+MIN_STEP, MAX_STEP = 0.001, 60.0
+MIN_CAPACITY = 1e-6
+MAX_INT = 2**63 - 1  # what the Go nodes can hold
 MAX_NODES = 500
 MAX_PHASES = 40
 MAX_WINDOWS = 200_000
@@ -84,10 +86,19 @@ class ScenarioError(ValueError):
     pass
 
 
+def _finite(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
+
+
 def _num(obj: dict, key: str, where: str, *, default: float | None = None,
          minimum: float = 0.0, exclusive: bool = True, maximum: float = math.inf) -> float:
     value = obj.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _finite(value):
         raise ScenarioError(f"{where}: {key} must be a finite number")
     if (exclusive and value <= minimum) or (not exclusive and value < minimum) or value > maximum:
         bound = f"> {minimum}" if exclusive else f">= {minimum}"
@@ -100,13 +111,15 @@ def _ident(obj: dict, key: str, where: str) -> str:
     value = obj.get(key)
     if not isinstance(value, str) or not value or len(value) > 64:
         raise ScenarioError(f"{where}: {key} must be a non-empty string of at most 64 characters")
+    if any("\ud800" <= char <= "\udfff" for char in value):
+        raise ScenarioError(f"{where}: {key} must be valid Unicode text")
     return value
 
 
 def _int(obj: dict, key: str, where: str, *, minimum: int = 0) -> int:
     value = obj.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ScenarioError(f"{where}: {key} must be an integer >= {minimum}")
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= MAX_INT:
+        raise ScenarioError(f"{where}: {key} must be an integer >= {minimum} and <= {MAX_INT}")
     return value
 
 
@@ -121,12 +134,12 @@ def validate(raw: Any) -> dict:
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ScenarioError("kind must be ddos, synflood, worm or exfil")
-    duration = _num(raw, "duration", "scenario", maximum=MAX_DURATION)
-    step = _num(raw, "step", "scenario", default=0.5, maximum=MAX_STEP)
+    duration = _num(raw, "duration", "scenario", minimum=MIN_DURATION, exclusive=False, maximum=MAX_DURATION)
+    step = _num(raw, "step", "scenario", default=0.5, minimum=MIN_STEP, exclusive=False, maximum=MAX_STEP)
     seed = _int(raw, "seed", "scenario")
     scale = _num(raw, "scale", "scenario", minimum=1, exclusive=False, maximum=200_000)
     intensity = _num(raw, "intensity", "scenario", minimum=1, exclusive=False, maximum=10)
-    capacity = _num(raw, "capacity", "scenario", maximum=1e6)
+    capacity = _num(raw, "capacity", "scenario", minimum=MIN_CAPACITY, exclusive=False, maximum=1e6)
     defense = _num(raw, "defense", "scenario", minimum=0, exclusive=False, maximum=100)
     detect = _num(raw, "detect", "scenario", default=DETECT[kind], minimum=0, exclusive=False, maximum=1)
 
@@ -1212,7 +1225,7 @@ class PartitionWorker:
         if isinstance(record["seq"], bool) or not isinstance(record["seq"], int) or record["seq"] < 1:
             raise ScenarioError("inbound sequence number must be a positive integer")
         times = (record["born"], record["start"], record["arrive"])
-        if any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) for t in times):
+        if not all(_finite(t) for t in times):
             raise ScenarioError("inbound record times must be finite numbers")
         if (record["from"], record["to"]) not in self.campaign.model.neighbours:
             raise ScenarioError("inbound record follows no route of this campaign")
@@ -1225,7 +1238,7 @@ class PartitionWorker:
     def step(self, until: Any, inbound: Any) -> dict:
         if self.finished:
             raise ScenarioError("worker is already finished")
-        if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        if not _finite(until):
             raise ScenarioError("step until must be a finite number")
         if until <= self.env.now or until > self.sc["duration"]:
             raise ScenarioError(
@@ -1302,8 +1315,15 @@ def stream_campaign(scenario: Any, seed: int, speed: float, emit: Callable[[dict
 
 
 def _write(event: dict) -> None:
-    sys.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
+    sys.stdout.write(json.dumps(event, separators=(",", ":"), allow_nan=False) + "\n")
     sys.stdout.flush()
+
+
+def _parse(text: str | bytes) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:  # not JSON, a number with too many digits, or nested too deeply
+        raise ScenarioError(f"not JSON ({exc})") from exc
 
 
 def _partition_protocol() -> int:
@@ -1317,7 +1337,7 @@ def _partition_protocol() -> int:
             _write({"error": "partition request exceeds 8 MiB"})
             return 1
         try:
-            request = json.loads(line)
+            request = _parse(line)
             if not isinstance(request, dict):
                 raise ScenarioError("partition request must be a JSON object")
             op = request.get("op")
@@ -1341,7 +1361,7 @@ def _partition_protocol() -> int:
             else:
                 raise ScenarioError(f"unknown partition operation {op!r}")
             _write(response)
-        except (json.JSONDecodeError, ScenarioError) as exc:
+        except ScenarioError as exc:
             _write({"error": str(exc)})
 
 
@@ -1367,11 +1387,11 @@ def main(argv: list[str] | None = None) -> int:
         return _partition_protocol()
     if args.merge:
         try:
-            request = json.loads(sys.stdin.read(256 << 20) or "null")
+            request = _parse(sys.stdin.read(256 << 20) or "null")
             if not isinstance(request, dict):
                 raise ScenarioError("merge request must be a JSON object")
             _write(merge_partition_states(request.get("scenario"), request.get("states")))
-        except (json.JSONDecodeError, ScenarioError) as exc:
+        except ScenarioError as exc:
             print(f"invalid scenario: {exc}", file=sys.stderr)
             return 1
         except Exception as exc:  # noqa: BLE001 - CLI errors must be explicit
@@ -1379,11 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     try:
-        raw = json.loads(sys.stdin.read(1 << 20) or "null")
-    except json.JSONDecodeError as exc:
-        print(f"invalid scenario: not JSON ({exc})", file=sys.stderr)
-        return 1
-    try:
+        raw = _parse(sys.stdin.read(1 << 20) or "null")
         if args.validate:
             sc = validate(raw)
             windows = window_count(sc["duration"], sc["step"])

@@ -130,6 +130,65 @@ def test_validate_rejects_invalid_scenarios(mutation, message):
         validate(scenario)
 
 
+def _with(old, new):
+    text = json.dumps(SCENARIO)
+    assert old in text
+    return text.replace(old, new, 1)
+
+
+UNREADABLE = {
+    "a 5,000-digit seed": _with('"seed": 2026', '"seed": ' + "9" * 5_000),
+    "100,000 nested arrays": "[" * 100_000,
+    "no JSON": "{",
+}
+EXTREME = {
+    "capacity 1e-320": _with('"capacity": 40', '"capacity": 1e-320'),
+    "duration 1e-310": _with('"duration": 60', '"duration": 1e-310'),
+    "step 1e-310": _with('"step": 0.5', '"step": 1e-310'),
+    "a 401-digit scale": _with('"scale": 48000', '"scale": 1' + "0" * 400),
+    "a 400-digit seed": _with('"seed": 2026', '"seed": ' + "9" * 400),
+    "a 4,000-digit seed": _with('"seed": 2026', '"seed": ' + "9" * 4_000),
+    "seed 2^63": _with('"seed": 2026', f'"seed": {2**63}'),
+    "index 2^63": _with('"index": 0', f'"index": {2**63}'),
+    "half a surrogate pair as a node id": _with('"dc"', r'"\ud800"'),
+    "half a surrogate pair as a phase id": _with('"recon"', r'"\ud800"'),
+}
+
+
+def _cli_text(args, text):
+    return subprocess.run([sys.executable, str(SCRIPT), *args], input=text, capture_output=True, text=True, timeout=10)
+
+
+@pytest.mark.parametrize("args", [["--validate"], ["--seed", "1"]], ids=["validate", "run"])
+@pytest.mark.parametrize("name", [*EXTREME, *UNREADABLE])
+def test_cli_refuses_extreme_and_unreadable_scenarios(name, args):
+    result = _cli_text(args, {**EXTREME, **UNREADABLE}[name])
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.startswith("invalid scenario: ")
+
+
+@pytest.mark.parametrize("name", UNREADABLE)
+def test_merge_and_partition_refuse_unreadable_requests(name):
+    merged = _cli_text(["--merge"], UNREADABLE[name])
+    assert (merged.returncode, merged.stdout) == (1, "")
+    assert merged.stderr.startswith("invalid scenario: ")
+    # A worker answers every request, so that its coordinator learns what was wrong.
+    worker = _cli_text(["--partition"], UNREADABLE[name] + "\n")
+    assert worker.returncode == 0, worker.stderr
+    assert "not JSON" in json.loads(worker.stdout)["error"]
+
+
+@pytest.mark.parametrize("kind", KIND_INPUTS)
+@pytest.mark.parametrize("change", [
+    {"duration": 0.5}, {"duration": 0.001, "step": 0.001}, {"capacity": 1e-6}, {"seed": 2**63 - 1},
+], ids=str)
+def test_the_smallest_and_largest_accepted_inputs_run(kind, change):
+    result = _cli_text(["--seed", "1"], json.dumps(_campaign(kind, **change)))
+    assert result.returncode == 0, result.stderr
+    metrics = json.loads(result.stdout, parse_constant=pytest.fail)["metrics"]
+    assert metrics["samples"][-1]["t"] == change.get("duration", 60)
+
+
 def test_replication_is_deterministic_and_covers_the_grid():
     first = run_replication(SCENARIO, 7)["metrics"]
     second = run_replication(SCENARIO, 7)["metrics"]
@@ -314,6 +373,7 @@ def test_worker_rejects_bad_records_and_bad_steps():
     for change, message in [
         ({"flow": "gossip"}, "unknown kind"), ({"seq": 0}, "sequence number"),
         ({"arrive": "soon"}, "finite numbers"), ({"arrive": float("nan")}, "finite numbers"),
+        ({"arrive": 10**400}, "finite numbers"),
         ({"to": "ws1"}, "no route"), ({"from": target, "to": source}, "no route|different partition"),
     ]:
         with pytest.raises(ScenarioError, match=message):
