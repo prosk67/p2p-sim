@@ -144,7 +144,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     severity: "stealth",
     unit: "Gbps",
     scaleLabel: "Exposed hosts",
-    capacityLabel: "Egress inspection",
+    capacityLabel: "Egress bandwidth",
     attackLabel: "Exfil rate",
     impactLabel: "Data exfiltrated",
     impactUnit: "GB",
@@ -253,6 +253,11 @@ export function normalizeConfig(raw: Partial<AttackConfig> & { kind: AttackKind 
     defense: Math.max(0, Math.min(100, finite(raw.defense, 60))),
     detect: Math.max(MIN_DETECT, Math.min(MAX_DETECT, finite(raw.detect, scenario.defaultDetect))),
   };
+}
+
+/** The seed that will run for what was typed: whole, and small enough for a number to hold exactly. */
+export function typedSeed(text: string): number {
+  return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(Number(text) || 0)));
 }
 
 function mulberry32(seed: number): () => number {
@@ -473,7 +478,7 @@ export interface AttackSample {
   availability: number;
   compromised: number;
   botsActive: number;
-  /** Share stopped over the last two seconds; for a worm, hosts isolated so far. */
+  /** Share stopped over the last two seconds, or longer in a slow exfiltration; for a worm, hosts isolated so far. */
   blocked: number;
   /** The same share since the start. Older stored runs have none. */
   blockedTotal?: number;
@@ -561,9 +566,17 @@ export interface AttackMetrics {
   kind: AttackKind;
   duration: number;
   step: number;
+  /** What the figures mean (REVISION in attacksim.py). Older stored runs have none. */
+  revision?: number;
   samples: AttackSample[];
   summary: AttackSummary;
   totals?: AttackTotals;
+}
+
+/** A stored exfiltration without a revision left the uploads that a full egress dropped out of its load. */
+export function understatesLoad(metrics: AttackMetrics): boolean {
+  return metrics.kind === "exfil" && metrics.revision === undefined && metrics.totals !== undefined
+    && metrics.samples.some((sample) => sample.availability < 100);
 }
 
 export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {
@@ -609,9 +622,10 @@ export function attackRun(config: AttackConfig, samples: AttackSample[], step: n
     paths: buildAttackPaths(topology.nodes, topology.links)[ATTACK_ORDER.indexOf(config.kind)],
     samples,
     events: buildEvents(samples, scenario, config, topology.nodes, summary !== null),
-    // Runs stored before the worst moment was corrected counted recovery from an
-    // earlier one, so it is always worked out from the samples.
-    summary: summary ? { ...summary, recoverySeconds: recoverySeconds(samples) } : summarize(samples, step, config.kind),
+    // Older nodes stored other rules for these two, so they are always worked out from the samples.
+    summary: summary
+      ? { ...summary, recoverySeconds: recovery(samples, config.duration).seconds, timeAboveCapacity: timeAboveCapacity(samples) }
+      : summarize(samples, config),
     step,
   };
 }
@@ -635,19 +649,30 @@ export function worstSample(samples: AttackSample[]): AttackSample | null {
 
 const serviceUp = (sample: AttackSample) => sample.loadRatio < 0.95 && sample.availability > 99;
 
-/** The first sample from the worst moment on with service up; the worst one itself if service never suffered then. */
-function recoveredSample(samples: AttackSample[]): AttackSample | null {
-  const worst = worstSample(samples);
-  return worst && (samples.find((sample) => sample.t >= worst.t && serviceUp(sample)) ?? null);
+/** Service must stay up for this fraction of the campaign to count as recovered; SETTLE in attacksim.py. */
+const SETTLE = 0.05;
+
+/**
+ * From the worst moment without service until service is back for good (`at`):
+ * up in every later sample, for at least SETTLE of the campaign. 0 when
+ * service never failed; null when it has not settled. Same rule as
+ * recovery_seconds in attacksim.py.
+ */
+function recovery(samples: AttackSample[], duration: number): { seconds: number | null; at: number | null } {
+  const down = samples.filter((sample) => !serviceUp(sample));
+  const worst = worstSample(down);
+  if (!worst) return { seconds: samples.length ? 0 : null, at: null };
+  const back = samples[samples.lastIndexOf(down[down.length - 1]) + 1];
+  if (!back || samples[samples.length - 1].t - back.t < SETTLE * duration) return { seconds: null, at: null };
+  return { seconds: back.t - worst.t, at: back.t };
 }
 
-function recoverySeconds(samples: AttackSample[]): number | null {
-  const worst = worstSample(samples);
-  const recovered = recoveredSample(samples);
-  return worst && recovered ? recovered.t - worst.t : null;
+/** How long the samples were over capacity. The last interval may be shorter than a step. */
+function timeAboveCapacity(samples: AttackSample[]): number {
+  return samples.reduce((sum, sample, index) => sum + (index && sample.loadRatio > 1 ? sample.t - samples[index - 1].t : 0), 0);
 }
 
-/** Recovery in words. 0 means service was up at the worst moment, as in a quiet theft, so nothing recovered. */
+/** Recovery in words. 0 means service never failed, as in a quiet theft, so nothing recovered. */
 export function recoveryText(seconds: number | null, format: (seconds: number) => string): string {
   if (seconds === null) return "Not reached";
   return seconds === 0 ? "Service was up" : format(seconds);
@@ -665,22 +690,20 @@ export function workstationsInfected(metrics: AttackMetrics): number | null {
 }
 
 /** The summary of an unfinished campaign, as attacksim.py computes it at the end. */
-function summarize(samples: AttackSample[], step: number, kind: AttackKind): AttackSummary {
+function summarize(samples: AttackSample[], { kind, duration }: AttackConfig): AttackSummary {
   const worst = worstSample(samples);
   const result: AttackSummary = {
     peakThreat: 0, peakLoadRatio: 0, peakImpact: 0, peakCompromised: 0,
-    timeAboveCapacity: 0, recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
+    timeAboveCapacity: timeAboveCapacity(samples), recoverySeconds: recovery(samples, duration).seconds, exfiltratedGb: 0, blockedPct: 0,
   };
   for (const sample of samples) {
     result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
     result.peakImpact = Math.max(result.peakImpact, sample.impact);
     result.peakCompromised = Math.max(result.peakCompromised, sample.compromised);
     result.blockedPct = sample.blockedTotal ?? Math.max(result.blockedPct, sample.blocked);
-    if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
   if (!worst) return result;
   result.peakThreat = worst.threat;
-  result.recoverySeconds = recoverySeconds(samples);
   if (kind === "exfil") result.exfiltratedGb = samples[samples.length - 1].impact;
   return result;
 }
@@ -704,8 +727,8 @@ function buildEvents(samples: AttackSample[], scenario: AttackScenario, config: 
   const peak = finished ? worstSample(samples) : null;
   if (peak) {
     if (peak.threat > 0) events.push({ t: peak.t, level: "critical", text: `Worst moment: threat index ${peak.threat.toFixed(0)}` });
-    const recovery = recoveredSample(samples);
-    if (recovery && recovery.t > peak.t) events.push({ t: recovery.t, level: "success", text: "Service restored: availability above 99%" });
+    const { at } = recovery(samples, config.duration);
+    if (at !== null) events.push({ t: at, level: "success", text: "Service restored: availability above 99%" });
   }
   return events.sort((a, b) => a.t - b.t);
 }
@@ -762,6 +785,14 @@ export function applyAttackEvents(state: AttackLive, events: AttackStreamEvent[]
     }
   }
   return next;
+}
+
+/** The theft drawn as 100% on the impact chart; `impact / 75` in attacksim.py. */
+export const FULL_THEFT_GB = 75;
+
+/** What to show until a new stream answers: its frontier is where it will start, not how far the old one got. */
+export function resumeAt(state: AttackLive, start: number): AttackLive {
+  return { ...state, frontier: start, error: null };
 }
 
 /** Glides the shown time towards the simulated one, never past it and never far behind. */

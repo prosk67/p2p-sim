@@ -121,7 +121,7 @@ func (n *Network) plan(ctx context.Context, scenario []byte, parts int, windowCo
 	if windowCost >= 0 {
 		args = append(args, "--window-cost", strconv.FormatFloat(windowCost, 'g', -1, 64))
 	}
-	err := pipeLines(ctx, ctx, 15*time.Second, n.command(ctx, args...), scenario, maxStreamLine, func(line []byte) error {
+	err := pipeLines(ctx, ctx, 15*time.Second, n.command(ctx, args...), scenario, maxPlanLine, func(line []byte) error {
 		out = append([]byte(nil), line...)
 		return nil
 	})

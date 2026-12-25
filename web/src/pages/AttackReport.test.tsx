@@ -16,7 +16,8 @@ const sample = (t: number, more: Partial<AttackSample> = {}): AttackSample => ({
 /** Threat is at its limit from 0.5 s to 1.5 s, load is heaviest at 1 s, and service is back at 2 s. */
 const SAMPLES = [
   sample(0), sample(0.5, { threat: 100, loadRatio: 1.5, availability: 60 }), sample(1, { threat: 100, loadRatio: 2.2, availability: 40 }),
-  sample(1.5, { threat: 100, loadRatio: 1.6, availability: 55 }), sample(2),
+  sample(1.5, { threat: 100, loadRatio: 1.6, availability: 55 }),
+  ...[2, 2.5, 3, 3.5].map((t) => sample(t)),
 ];
 
 /** As an older node stored it: recovery is counted from the first sample at the limit. */
@@ -28,12 +29,12 @@ const metrics = (kind: AttackKind): AttackMetrics => ({
 
 const text = (markup: string) => markup.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
-function page(kind: AttackKind): string {
+function page(kind: AttackKind, more: Partial<AttackMetrics> = {}): string {
   const report: AttackReport = {
     kind: "attack", batch_id: "attack-1", coordinator: "node-1", state: "complete", phase: "done",
     scenario: buildAttackScenario(normalizeConfig({ kind, duration: 30 })), base_seed: 1,
     plan: { ok: true, parts: 1, assignment: { dc: 0 }, cut_links: [], lookahead: 0.5, windows: 60, load: [1] },
-    partitioned_wall_seconds: 1, partitions: {}, metrics: metrics(kind),
+    partitioned_wall_seconds: 1, partitions: {}, metrics: { ...metrics(kind), ...more },
   };
   return text(renderToStaticMarkup(<AttackReportView report={report} runId="r1" />));
 }
@@ -63,6 +64,12 @@ describe("attack figures on the pages", () => {
       expect(page(kind)).toContain(`|${label}|60%|`);
       expect(livePage(kind)).toContain(`|${label}|60%|`);
     }
+  });
+
+  it("warns that an old exfiltration may understate its load", () => {
+    expect(page("exfil")).toContain("may read too low");
+    expect(page("exfil", { revision: 2 })).not.toContain("may read too low");
+    expect(page("ddos")).not.toContain("may read too low");
   });
 
   it("names the asset a campaign is aimed at", () => {

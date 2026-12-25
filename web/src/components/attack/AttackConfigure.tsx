@@ -1,7 +1,7 @@
 import { Bug, CloudLightning, Crosshair, Database, RotateCcw } from "lucide-react";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import {
-  ATTACK_ORDER, ATTACK_SCENARIOS, DEFAULT_DURATION, MAX_DETECT, MIN_DETECT, compact,
+  ATTACK_ORDER, ATTACK_SCENARIOS, DEFAULT_DURATION, MAX_DETECT, MIN_DETECT, compact, typedSeed,
   type AttackKind, type AttackScenario,
 } from "../../lib/attack";
 import { Button } from "@/components/ui/button";
@@ -110,7 +110,7 @@ export function AttackConfigure({
         <label className="attack-seed">
           <span>Campaign seed</span>
           <div>
-            <Input type="number" min={0} step={1} value={seed} onChange={(event) => onSeed(Math.max(0, Math.round(Number(event.target.value) || 0)))} />
+            <Input type="number" min={0} step={1} value={seed} onChange={(event) => onSeed(typedSeed(event.target.value))} />
             <Hint label="New random seed"><Button type="button" variant="outline" size="icon" aria-label="New random seed" onClick={() => onSeed(Math.floor(Math.random() * 1_000_000))}>
               <RotateCcw size={15} />
             </Button></Hint>

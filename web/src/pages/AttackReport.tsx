@@ -9,7 +9,7 @@ import { ReportToolbar } from "../components/ReportHeader";
 import { ASPECT_WORD, SignalHead, aspectFor } from "../components/Signals";
 import { Figure } from "./NetworkReport";
 import {
-  ATTACK_SCENARIOS, attackRunFromMetrics, compact, percent, recoveryText, workstationsInfected, worstSample,
+  ATTACK_SCENARIOS, attackRunFromMetrics, compact, percent, recoveryText, understatesLoad, workstationsInfected, worstSample,
   type AttackConfig, type AttackMetrics, type AttackTotals,
 } from "../lib/attack";
 import { formatDuration, formatSpeedup } from "../lib/format";
@@ -86,6 +86,13 @@ export function AttackReportView({ report }: { report: AttackReport; runId: stri
       </ReportToolbar>
 
       {report.stale && <Notice kind="warning">This is a stored snapshot: the coordinator is unavailable.</Notice>}
+
+      {report.metrics && understatesLoad(report.metrics) && (
+        <Notice kind="warning">
+          An earlier version simulated this run. It did not count uploads that a full egress dropped, so peak load,
+          threat, time over capacity and recovery may read too low.
+        </Notice>
+      )}
 
       <section className={`verdict verdict--${tone}`} aria-labelledby="attack-verdict">
         <SignalHead aspect={aspectFor(tone)} label={`Signal: ${ASPECT_WORD[aspectFor(tone)]}`} />

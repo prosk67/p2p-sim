@@ -55,6 +55,7 @@ exit 0 on success and 1 on invalid input or failure.
 from __future__ import annotations
 
 import argparse
+import bisect
 import heapq
 import json
 import math
@@ -66,13 +67,21 @@ from typing import Any, Callable
 
 import simpy
 
-MAX_DURATION = 3600.0
-MAX_STEP = 60.0
+MIN_DURATION, MAX_DURATION = 0.001, 3600.0
+MIN_STEP, MAX_STEP = 0.001, 60.0
+MIN_CAPACITY = 1e-6
+MAX_INT = 2**63 - 1  # what the Go nodes can hold
 MAX_NODES = 500
 MAX_PHASES = 40
-MAX_WINDOWS = 200_000
-MAX_SAMPLES = 200_000
+# The largest report: the nodes and the gateway read at most 64 MiB, and a split
+# checked against one node carries the samples twice.
+MAX_REPORT_BYTES = 60 << 20
+MAX_PLAN_BYTES = 4 << 20  # part of that report, and the most the gateway reads as a preview
 MAX_STREAM_SPEED = 60.0
+
+# What the figures mean. Metrics without a revision left the uploads that a full
+# egress dropped out of an exfiltration's load; the GUI warns about those.
+REVISION = 2
 
 KINDS = ("ddos", "synflood", "worm", "exfil")
 # When the defenders react unless the scenario says otherwise, as a fraction of the campaign.
@@ -84,10 +93,19 @@ class ScenarioError(ValueError):
     pass
 
 
+def _finite(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
+
+
 def _num(obj: dict, key: str, where: str, *, default: float | None = None,
          minimum: float = 0.0, exclusive: bool = True, maximum: float = math.inf) -> float:
     value = obj.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _finite(value):
         raise ScenarioError(f"{where}: {key} must be a finite number")
     if (exclusive and value <= minimum) or (not exclusive and value < minimum) or value > maximum:
         bound = f"> {minimum}" if exclusive else f">= {minimum}"
@@ -100,13 +118,15 @@ def _ident(obj: dict, key: str, where: str) -> str:
     value = obj.get(key)
     if not isinstance(value, str) or not value or len(value) > 64:
         raise ScenarioError(f"{where}: {key} must be a non-empty string of at most 64 characters")
+    if any("\ud800" <= char <= "\udfff" for char in value):
+        raise ScenarioError(f"{where}: {key} must be valid Unicode text")
     return value
 
 
 def _int(obj: dict, key: str, where: str, *, minimum: int = 0) -> int:
     value = obj.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ScenarioError(f"{where}: {key} must be an integer >= {minimum}")
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= MAX_INT:
+        raise ScenarioError(f"{where}: {key} must be an integer >= {minimum} and <= {MAX_INT}")
     return value
 
 
@@ -121,12 +141,12 @@ def validate(raw: Any) -> dict:
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ScenarioError("kind must be ddos, synflood, worm or exfil")
-    duration = _num(raw, "duration", "scenario", maximum=MAX_DURATION)
-    step = _num(raw, "step", "scenario", default=0.5, maximum=MAX_STEP)
+    duration = _num(raw, "duration", "scenario", minimum=MIN_DURATION, exclusive=False, maximum=MAX_DURATION)
+    step = _num(raw, "step", "scenario", default=0.5, minimum=MIN_STEP, exclusive=False, maximum=MAX_STEP)
     seed = _int(raw, "seed", "scenario")
     scale = _num(raw, "scale", "scenario", minimum=1, exclusive=False, maximum=200_000)
     intensity = _num(raw, "intensity", "scenario", minimum=1, exclusive=False, maximum=10)
-    capacity = _num(raw, "capacity", "scenario", maximum=1e6)
+    capacity = _num(raw, "capacity", "scenario", minimum=MIN_CAPACITY, exclusive=False, maximum=1e6)
     defense = _num(raw, "defense", "scenario", minimum=0, exclusive=False, maximum=100)
     detect = _num(raw, "detect", "scenario", default=DETECT[kind], minimum=0, exclusive=False, maximum=1)
 
@@ -177,11 +197,10 @@ def validate(raw: Any) -> dict:
         previous = at
         phases.append({"id": pid, "at": at})
 
-    windows = max(1, math.ceil(duration / step - 1e-12))
-    if windows > MAX_WINDOWS:
-        raise ScenarioError(f"campaign needs {windows} windows; increase step or shorten the run")
-    if windows + 1 > MAX_SAMPLES:
-        raise ScenarioError(f"campaign needs more than {MAX_SAMPLES} samples")
+    size = report_bytes(window_count(duration, step) + 1, nodes, phases)
+    if size > MAX_REPORT_BYTES:
+        raise ScenarioError(f"the campaign's report would take about {math.ceil(size / 2**20)} MiB, over the limit of "
+                            f"{MAX_REPORT_BYTES >> 20}; increase step, shorten the run or use fewer nodes")
 
     return {
         "kind": kind, "duration": duration, "step": step, "seed": seed,
@@ -189,6 +208,24 @@ def validate(raw: Any) -> dict:
         "detect": detect,
         "nodes": nodes, "phases": phases,
     }
+
+
+def window_count(duration: float, step: float) -> int:
+    """Steps that cover the campaign. The division may land just above a whole
+    number; the tolerance is wider than that error and far below any real step."""
+    return max(1, math.ceil(duration / step - 1e-9))
+
+
+def report_bytes(samples: int, nodes: list[dict], phases: list[dict]) -> int:
+    """Upper estimate of a report with its one-node check: each sample holds
+    some 500 bytes of figures, its phase id, and 40 bytes and the id per asset."""
+    phase = max(_encoded_bytes(item["id"]) for item in phases)
+    return 2 * samples * (500 + phase + sum(40 + _encoded_bytes(node["id"]) for node in nodes))
+
+
+def _encoded_bytes(value: Any) -> int:
+    text = json.dumps(value, separators=(",", ":"))
+    return len(text) + 5 * sum(text.count(char) for char in "<>&")  # Go writes these as \u003c
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +238,7 @@ SERVERS = 12           # servers behind every service and target asset
 MAX_WORM_HOSTS = 12_000   # simulated hosts; each stands for scale / hosts real ones
 MAX_EXFIL_HOSTS = 3_000
 TRAILING_S = 2.0       # rates and percentages in a sample cover this many seconds
+UPLOADS_SEEN = 40      # an exfiltration's blocked share covers the time this many uploads take
 QUEUE_S = 1.0          # a queue this long (in seconds of work) drops what arrives
 SYN_HOLD_S = 4.0       # a connection-table slot stays taken this long
 SYN_RETRIES = (1.0, 2.0)  # a refused client tries again after these waits
@@ -214,6 +252,7 @@ FLOODS = {
                  "leave": (0.66, 0.84)},
 }
 FILTER_RAMP = 0.14     # the filters reach full strength over this fraction
+SETTLE = 0.05          # service must stay up for this fraction to count as recovered
 REBUILD = 0.22         # an isolated host is back in service after this fraction
 
 
@@ -249,8 +288,7 @@ def _split_count(total: int, weights: list[float]) -> list[int]:
 
 def grid_times(sc: dict) -> list[float]:
     """Sample times: 0, every step, and the end of the campaign."""
-    windows = max(1, math.ceil(sc["duration"] / sc["step"] - 1e-12))
-    return [min(sc["duration"], index * sc["step"]) for index in range(windows)] + [sc["duration"]]
+    return [index * sc["step"] for index in range(window_count(sc["duration"], sc["step"]))] + [sc["duration"]]
 
 
 class Model:
@@ -562,7 +600,11 @@ class FloodVictim(Asset):
         self.held = [0, 0]  # table slots taken by legitimate and attack units
         self.overwhelmed = False
         if not self.model.edges:
-            self.poisson(0.0, self.model.legit_per_s, lambda now: self.receive(now, "request", now))
+            self.poisson(0.0, self.model.legit_per_s, self._customer)
+
+    def _customer(self, now: float) -> None:
+        self.count["sent"] += 1
+        self.receive(now, "request", now)
 
     def receive(self, now: float, what: str, born: float) -> None:
         attack = what == "attack"
@@ -883,7 +925,12 @@ class Sampler:
     def __init__(self, sc: dict):
         self.sc, self.model = sc, Model(sc)
         self.times = grid_times(sc)
+        # The rows of the last TRAILING_S, with their sums and sorted delays kept up to date.
         self.recent: deque[tuple[float, dict[str, list]]] = deque()
+        self.sums = {token: [0] * len(ROW) for token in self.model.order}
+        self.delays: list[float] = []
+        self.uploads: deque[tuple[float, int, int]] = deque()  # arrived at the egress, and blocked there
+        self.arrived = self.stopped = 0  # their sums
         self.index = 0
         self.availability, self.latency = 100.0, BASE_LATENCY
         self.leaked, self.blocked = 0, 0.0
@@ -897,19 +944,6 @@ class Sampler:
         previous = self.times[self.index - 1] if self.index else 0.0
         self.index += 1
         named = {token: dict(zip(ROW, row)) for token, row in rows.items()}
-        self.recent.append((previous, rows))
-        while len(self.recent) > 1 and now - self.recent[1][0] >= TRAILING_S - 1e-9:
-            self.recent.popleft()
-        span = max(1e-9, now - self.recent[0][0]) if now > 0 else sc["step"]
-
-        column = {name: index for index, name in enumerate(ROW)}
-
-        def total(tokens: list[str], *names: str) -> int:
-            return sum(row[token][column[name]] for _t, row in self.recent for token in tokens for name in names)
-
-        def gauge(tokens: list[str], name: str) -> float:
-            return sum(named[token][name] * model.weight[token] for token in tokens)
-
         # Who sees the customers, and whose load the campaign is judged by.
         if model.flood:
             front = [model.victim]
@@ -917,12 +951,25 @@ class Sampler:
             front = model.endpoints
         else:
             front = [model.egress] if model.egress else []
+        self.recent.append((previous, rows))
+        self._slide(rows, front, 1)
+        while len(self.recent) > 1 and now - self.recent[1][0] >= TRAILING_S - 1e-9:
+            self._slide(self.recent.popleft()[1], front, -1)
+        span = max(1e-9, now - self.recent[0][0]) if now > 0 else sc["step"]
+
+        column = {name: index for index, name in enumerate(ROW)}
+
+        def total(tokens: list[str], *names: str) -> int:
+            return sum(self.sums[token][column[name]] for token in tokens for name in names)
+
+        def gauge(tokens: list[str], name: str) -> float:
+            return sum(named[token][name] * model.weight[token] for token in tokens)
+
         served, failed = total(front, "served"), total(front, "failed")
         if served + failed:
             self.availability = 100 * served / (served + failed)
-        delays = sorted(delay for _t, row in self.recent for token in front for delay in row[token][len(ROW)])
-        if delays:
-            self.latency = delays[math.ceil(0.95 * len(delays)) - 1]
+        if self.delays:
+            self.latency = self.delays[math.ceil(0.95 * len(self.delays)) - 1]
 
         legit_load, bots_active, target_compromise = 0.0, 0.0, 0.0
         if model.flood:
@@ -943,12 +990,15 @@ class Sampler:
                 target_compromise = named[model.targets[0]]["infected"] / SERVERS
             else:
                 exits = front or [model.files]
-                attack_load = total(exits, "sent") * model.attack_volume / span
+                # Every upload the inspection let through asks for the link, even one that a full queue drops.
+                offered = total(front, "attack") - total(front, "blocked") if front else total(exits, "sent")
+                attack_load = offered * model.attack_volume / span
                 legit_load = total(front, "legit") * model.legit_volume / span
                 self.leaked += sum(named[token]["sent"] for token in exits)
                 impact = self.leaked * model.attack_volume / 8
                 impact_pct = _clamp(impact / 75 * 100, 0, 100)
-                blocked = self._blocked(total(front, "attack"), total(front, "blocked"))
+                blocked = self._blocked_uploads(previous, now, *(
+                    sum(named[token][name] for token in front) for name in ("attack", "blocked")))
 
         availability = self.availability
         load_ratio = (attack_load + legit_load) / sc["capacity"]
@@ -964,6 +1014,7 @@ class Sampler:
         # leaving the file server. A worm's scans are stopped by isolation.
         senders = model.bots if model.flood else model.endpoints if kind == "worm" else [model.files]
         customers = (model.edges or front) if model.flood else front
+        asked = "sent" if model.flood and not model.edges else "legit"  # a victim's `legit` counts retries too
         for token, row in named.items():
             totals["events"] += row["events"]
             totals["infections"] += row["infections"]
@@ -973,7 +1024,7 @@ class Sampler:
             if token in senders:
                 totals["attack_sent"] += row["sent"]
             if token in customers:
-                totals["legit_sent"] += row["legit"]
+                totals["legit_sent"] += row[asked]
             if token in front:
                 totals["legit_served"] += row["served"]
                 totals["legit_failed"] += row["failed"]
@@ -1001,6 +1052,31 @@ class Sampler:
             "log": [{"t": t, "level": level, "node": model.order[index], "text": text} for t, index, level, text in log],
             "nodes": {token: self._node(token, named[token], total, span, load_ratio) for token in model.order},
         }
+
+    def _slide(self, rows: dict[str, list], front: list[str], sign: int) -> None:
+        """Adds a sample's rows to the running sums, or takes them out again."""
+        for token, row in rows.items():
+            sums = self.sums[token]
+            for index in range(len(ROW)):
+                sums[index] += sign * row[index]
+        for token in front:
+            for delay in rows[token][len(ROW)]:
+                if sign > 0:
+                    bisect.insort(self.delays, delay)
+                else:
+                    del self.delays[bisect.bisect_left(self.delays, delay)]
+
+    def _blocked_uploads(self, previous: float, now: float, arrived: int, stopped: int) -> float:
+        """The blocked share of an exfiltration. A long campaign uploads slowly, so it looks back further."""
+        look_back = max(TRAILING_S, UPLOADS_SEEN / self.model.chunks_per_s)
+        self.uploads.append((previous, arrived, stopped))
+        self.arrived += arrived
+        self.stopped += stopped
+        while len(self.uploads) > 1 and now - self.uploads[1][0] >= look_back - 1e-9:
+            _t, arrived, stopped = self.uploads.popleft()
+            self.arrived -= arrived
+            self.stopped -= stopped
+        return self._blocked(self.arrived, self.stopped)
 
     def _blocked(self, seen: int, stopped: int) -> float:
         """Share of the attack the filters stop, held while too little arrives to measure it."""
@@ -1047,31 +1123,42 @@ def worst_index(samples: list[dict]) -> int:
     return max(range(len(samples)), key=lambda i: (samples[i]["threat"], samples[i]["loadRatio"]))
 
 
+def recovery_seconds(samples: list[dict], duration: float) -> float | None:
+    """From the worst moment without service until service is back for good: up
+    in every later sample, for at least SETTLE of the campaign. 0 when service
+    never failed; None when it did not settle. Same rule as recovery in
+    web/src/lib/attack.ts."""
+    down = [index for index, sample in enumerate(samples)
+            if sample["loadRatio"] >= 0.95 or sample["availability"] <= 99]
+    if not down:
+        return 0.0
+    back = down[-1] + 1
+    if back == len(samples) or samples[-1]["t"] - samples[back]["t"] < SETTLE * duration:
+        return None
+    worst = down[worst_index([samples[index] for index in down])]
+    return samples[back]["t"] - samples[worst]["t"]
+
+
 def summarize(sc: dict, samples: list[dict]) -> dict:
     peak_load_ratio = 0.0
     peak_impact = 0.0
     peak_compromised = 0.0
     time_above_capacity = 0.0
+    previous = 0.0
     for sample in samples:
         peak_load_ratio = max(peak_load_ratio, sample["loadRatio"])
         peak_impact = max(peak_impact, sample["impact"])
         peak_compromised = max(peak_compromised, sample["compromised"])
         if sample["loadRatio"] > 1:
-            time_above_capacity += sc["step"]
-    peak_index = worst_index(samples)
-    peak = samples[peak_index]
-    recovery_seconds = None
-    for sample in samples[peak_index:]:
-        if sample["loadRatio"] < 0.95 and sample["availability"] > 99:
-            recovery_seconds = sample["t"] - peak["t"]
-            break
+            time_above_capacity += sample["t"] - previous
+        previous = sample["t"]
     return {
-        "peakThreat": peak["threat"],
+        "peakThreat": samples[worst_index(samples)]["threat"],
         "peakLoadRatio": peak_load_ratio,
         "peakImpact": peak_impact,
         "peakCompromised": peak_compromised,
         "timeAboveCapacity": time_above_capacity,
-        "recoverySeconds": recovery_seconds,
+        "recoverySeconds": recovery_seconds(samples, sc["duration"]),
         "exfiltratedGb": samples[-1]["impact"] if sc["kind"] == "exfil" and samples else 0.0,
         "blockedPct": samples[-1]["blockedTotal"],
     }
@@ -1083,7 +1170,7 @@ def derive_metrics(sc: dict, rows: dict[str, list[list]]) -> dict:
     samples = [sampler.push({token: rows[token][index] for token in order})
                for index in range(len(sampler.times))]
     return {
-        "kind": sc["kind"], "duration": sc["duration"], "step": sc["step"],
+        "kind": sc["kind"], "duration": sc["duration"], "step": sc["step"], "revision": REVISION,
         "samples": samples, "summary": summarize(sc, samples), "totals": sampler.totals,
     }
 
@@ -1116,18 +1203,20 @@ def partition_plan(sc: dict, parts: int) -> dict:
     for owner in assignment.values():
         load[owner] += 1
     lookahead = sc["step"]
-    windows = len(grid_times(sc)) - 1
-    if windows > MAX_WINDOWS:
-        raise ScenarioError(f"partition plan needs {windows} windows; increase step or shorten the run")
-    return {
+    plan = {
         "ok": True,
         "parts": parts,
         "assignment": {token: assignment[token] for token in sorted(assignment)},
         "cut_links": sorted(f"{a}>{b}" for a, b in model.routes if assignment[a] != assignment[b]),
         "lookahead": lookahead,
-        "windows": windows,
+        "windows": window_count(sc["duration"], lookahead),
         "load": load,
     }
+    size = _encoded_bytes(plan)
+    if size > MAX_PLAN_BYTES:
+        raise ScenarioError(f"the partition plan would take {size / 2**20:.1f} MiB, over the limit of "
+                            f"{MAX_PLAN_BYTES >> 20}; use fewer parts, fewer nodes or shorter ids")
+    return plan
 
 
 def merge_partition_states(scenario: Any, states: Any) -> dict:
@@ -1207,7 +1296,7 @@ class PartitionWorker:
         if isinstance(record["seq"], bool) or not isinstance(record["seq"], int) or record["seq"] < 1:
             raise ScenarioError("inbound sequence number must be a positive integer")
         times = (record["born"], record["start"], record["arrive"])
-        if any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) for t in times):
+        if not all(_finite(t) for t in times):
             raise ScenarioError("inbound record times must be finite numbers")
         if (record["from"], record["to"]) not in self.campaign.model.neighbours:
             raise ScenarioError("inbound record follows no route of this campaign")
@@ -1220,7 +1309,7 @@ class PartitionWorker:
     def step(self, until: Any, inbound: Any) -> dict:
         if self.finished:
             raise ScenarioError("worker is already finished")
-        if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        if not _finite(until):
             raise ScenarioError("step until must be a finite number")
         if until <= self.env.now or until > self.sc["duration"]:
             raise ScenarioError(
@@ -1297,8 +1386,15 @@ def stream_campaign(scenario: Any, seed: int, speed: float, emit: Callable[[dict
 
 
 def _write(event: dict) -> None:
-    sys.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
+    sys.stdout.write(json.dumps(event, separators=(",", ":"), allow_nan=False) + "\n")
     sys.stdout.flush()
+
+
+def _parse(text: str | bytes) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:  # not JSON, a number with too many digits, or nested too deeply
+        raise ScenarioError(f"not JSON ({exc})") from exc
 
 
 def _partition_protocol() -> int:
@@ -1312,7 +1408,7 @@ def _partition_protocol() -> int:
             _write({"error": "partition request exceeds 8 MiB"})
             return 1
         try:
-            request = json.loads(line)
+            request = _parse(line)
             if not isinstance(request, dict):
                 raise ScenarioError("partition request must be a JSON object")
             op = request.get("op")
@@ -1336,7 +1432,7 @@ def _partition_protocol() -> int:
             else:
                 raise ScenarioError(f"unknown partition operation {op!r}")
             _write(response)
-        except (json.JSONDecodeError, ScenarioError) as exc:
+        except ScenarioError as exc:
             _write({"error": str(exc)})
 
 
@@ -1362,11 +1458,11 @@ def main(argv: list[str] | None = None) -> int:
         return _partition_protocol()
     if args.merge:
         try:
-            request = json.loads(sys.stdin.read(256 << 20) or "null")
+            request = _parse(sys.stdin.read(256 << 20) or "null")
             if not isinstance(request, dict):
                 raise ScenarioError("merge request must be a JSON object")
             _write(merge_partition_states(request.get("scenario"), request.get("states")))
-        except (json.JSONDecodeError, ScenarioError) as exc:
+        except ScenarioError as exc:
             print(f"invalid scenario: {exc}", file=sys.stderr)
             return 1
         except Exception as exc:  # noqa: BLE001 - CLI errors must be explicit
@@ -1374,14 +1470,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     try:
-        raw = json.loads(sys.stdin.read(1 << 20) or "null")
-    except json.JSONDecodeError as exc:
-        print(f"invalid scenario: not JSON ({exc})", file=sys.stderr)
-        return 1
-    try:
+        raw = _parse(sys.stdin.read(1 << 20) or "null")
         if args.validate:
             sc = validate(raw)
-            windows = max(1, math.ceil(sc["duration"] / sc["step"] - 1e-12))
+            windows = window_count(sc["duration"], sc["step"])
             _write({"ok": True, "kind": sc["kind"], "nodes": len(sc["nodes"]),
                     "samples": windows + 1, "windows": windows})
         elif args.plan:

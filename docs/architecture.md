@@ -206,7 +206,9 @@ factors. Only the attacker's and defenders' schedule is scripted:
   after `REBUILD` (22% of the campaign), and `defense` is the share of hosts
   and servers the defenders reach.
 - **exfil:** hosts fall one by one, stage chunks on the file server, and a
-  rate-limited upload leaves through an inspected egress.
+  rate-limited upload leaves through an inspected egress. Its load is what is
+  offered to the link: uploads that a full egress drops count, blocked ones do
+  not.
 
 Partitioning splits the assets. Each belongs to one worker, which alone runs
 its events and draws from its own random stream. Whatever one asset sends
@@ -215,6 +217,18 @@ exchange `outbound` records like network partitions do. Workers count whole
 events per asset and sample interval, and the samples are derived from the
 merged counts, so a split equals the one-worker run exactly. All nodes of a
 split must run the same version of `attacksim.py`; a merge refuses others.
+
+`recoverySeconds` runs from the worst moment without service to the first
+sample after the last failure. Service is up below 95% load with more than 99%
+availability, and it must stay up for at least `SETTLE` (5% of the campaign).
+Otherwise recovery is null, "Not reached". It is 0 only when service never
+failed. The browser applies the same rule to live and stored samples
+(`recovery` in `web/src/lib/attack.ts`), so change both together.
+
+`revision` in the metrics is `REVISION`. Raise it when a figure changes its
+meaning in a way that stored samples cannot correct. Stored exfiltrations
+without a revision left dropped uploads out of the load, so the report page
+warns that their figures may read too low.
 
 ---
 
