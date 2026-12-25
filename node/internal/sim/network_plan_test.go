@@ -41,6 +41,27 @@ func TestNetworkPlanReturnsScenarioErrors(t *testing.T) {
 	}
 }
 
+// The plan of a campaign with hundreds of endpoints lists every route that
+// crosses partitions, which takes more than the 1 MiB of a stream line.
+func TestNetworkPlanReadsAPlanLargerThanAStreamLine(t *testing.T) {
+	network := &Network{
+		Python: "python3",
+		Script: "attacksim.py",
+		Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(ctx, "sh", "-c",
+				`cat >/dev/null; printf '{"ok":true,"parts":2,"assignment":{"h1":0},"lookahead":0.5,"windows":20,"load":[1,1],"cut_links":["'; `+
+					`head -c 2097152 /dev/zero | tr '\0' x; printf '"]}\n'`)
+		},
+	}
+	plan, err := network.Plan(context.Background(), []byte(`{}`), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.CutLinks) != 1 || len(plan.CutLinks[0]) != 2<<20 {
+		t.Fatalf("plan has %d cut links; want the whole 2 MiB one", len(plan.CutLinks))
+	}
+}
+
 // Attack campaigns merge into one metrics line far larger than a stream
 // event; the merger must not cut it off at the 1 MiB stream-line bound.
 func TestNetworkMergeReadsMetricsLargerThanAStreamLine(t *testing.T) {

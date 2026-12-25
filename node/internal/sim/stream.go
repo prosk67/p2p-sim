@@ -22,6 +22,9 @@ const (
 	// time (duration / speed), so a viewer cannot hold a slot for days.
 	MaxStreamWallSeconds = 3600.0
 	maxStreamLine        = 1 << 20 // the final network "done" event carries all metrics
+	// maxPlanLine bounds a partition plan, which lists every route between
+	// partitions: about 3 MiB for 500 workstation groups in 8 parts.
+	maxPlanLine = 4 << 20
 	// maxMergeLine bounds the single metrics line the partition merger
 	// prints. Attack campaigns record per-node series for every window, so
 	// it is far larger than a stream event; it matches the 64 MiB cap on
