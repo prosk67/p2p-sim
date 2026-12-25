@@ -78,6 +78,10 @@ MAX_PHASES = 40
 MAX_REPORT_BYTES = 60 << 20
 MAX_STREAM_SPEED = 60.0
 
+# What the figures mean. Metrics without a revision left the uploads that a full
+# egress dropped out of an exfiltration's load; the GUI warns about those.
+REVISION = 2
+
 KINDS = ("ddos", "synflood", "worm", "exfil")
 # When the defenders react unless the scenario says otherwise, as a fraction of the campaign.
 DETECT = {"ddos": 0.58, "synflood": 0.55, "worm": 0.64, "exfil": 0.70}
@@ -982,7 +986,9 @@ class Sampler:
                 target_compromise = named[model.targets[0]]["infected"] / SERVERS
             else:
                 exits = front or [model.files]
-                attack_load = total(exits, "sent") * model.attack_volume / span
+                # Every upload the inspection let through asks for the link, even one that a full queue drops.
+                offered = total(front, "attack") - total(front, "blocked") if front else total(exits, "sent")
+                attack_load = offered * model.attack_volume / span
                 legit_load = total(front, "legit") * model.legit_volume / span
                 self.leaked += sum(named[token]["sent"] for token in exits)
                 impact = self.leaked * model.attack_volume / 8
@@ -1149,7 +1155,7 @@ def derive_metrics(sc: dict, rows: dict[str, list[list]]) -> dict:
     samples = [sampler.push({token: rows[token][index] for token in order})
                for index in range(len(sampler.times))]
     return {
-        "kind": sc["kind"], "duration": sc["duration"], "step": sc["step"],
+        "kind": sc["kind"], "duration": sc["duration"], "step": sc["step"], "revision": REVISION,
         "samples": samples, "summary": summarize(sc, samples), "totals": sampler.totals,
     }
 

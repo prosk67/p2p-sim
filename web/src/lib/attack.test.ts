@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
   attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario, workstationsInfected,
-  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, sampleAt, worstSample,
+  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, sampleAt, understatesLoad, worstSample,
   type AttackKind, type AttackMetrics, type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
 
@@ -259,6 +259,18 @@ describe("wire scenario and remote metrics", () => {
     // Rebuilt hosts leave the peak, but they did fall.
     const rebuilt = metrics("worm");
     expect(workstationsInfected({ ...rebuilt, totals: { ...rebuilt.totals!, workstations_infected: 9500 } })).toBe(9500);
+  });
+
+  it("knows the stored exfiltrations whose load is too low", () => {
+    const metrics = (more: Partial<AttackMetrics>): AttackMetrics => ({
+      kind: "exfil", duration: 30, step: 0.5, samples: [sample(0), sample(0.5, { availability: 40 })], summary: SUMMARY,
+      totals: { events: 1, attack_sent: 0, attack_blocked: 0, legit_sent: 0, legit_served: 0, legit_failed: 0, infections: 0 }, ...more,
+    });
+    expect(understatesLoad(metrics({}))).toBe(true);
+    expect(understatesLoad(metrics({ revision: 2 }))).toBe(false);
+    expect(understatesLoad(metrics({ kind: "ddos" }))).toBe(false);
+    expect(understatesLoad(metrics({ totals: undefined }))).toBe(false);
+    expect(understatesLoad(metrics({ samples: [sample(0)] }))).toBe(false);
   });
 
   it("still draws runs stored before samples carried a log", () => {

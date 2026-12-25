@@ -28,12 +28,12 @@ const metrics = (kind: AttackKind): AttackMetrics => ({
 
 const text = (markup: string) => markup.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
-function page(kind: AttackKind): string {
+function page(kind: AttackKind, more: Partial<AttackMetrics> = {}): string {
   const report: AttackReport = {
     kind: "attack", batch_id: "attack-1", coordinator: "node-1", state: "complete", phase: "done",
     scenario: buildAttackScenario(normalizeConfig({ kind, duration: 30 })), base_seed: 1,
     plan: { ok: true, parts: 1, assignment: { dc: 0 }, cut_links: [], lookahead: 0.5, windows: 60, load: [1] },
-    partitioned_wall_seconds: 1, partitions: {}, metrics: metrics(kind),
+    partitioned_wall_seconds: 1, partitions: {}, metrics: { ...metrics(kind), ...more },
   };
   return text(renderToStaticMarkup(<AttackReportView report={report} runId="r1" />));
 }
@@ -63,6 +63,12 @@ describe("attack figures on the pages", () => {
       expect(page(kind)).toContain(`|${label}|60%|`);
       expect(livePage(kind)).toContain(`|${label}|60%|`);
     }
+  });
+
+  it("warns that an old exfiltration may understate its load", () => {
+    expect(page("exfil")).toContain("may read too low");
+    expect(page("exfil", { revision: 2 })).not.toContain("may read too low");
+    expect(page("ddos")).not.toContain("may read too low");
   });
 
   it("names the asset a campaign is aimed at", () => {

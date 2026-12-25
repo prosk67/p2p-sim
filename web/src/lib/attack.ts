@@ -561,9 +561,17 @@ export interface AttackMetrics {
   kind: AttackKind;
   duration: number;
   step: number;
+  /** What the figures mean (REVISION in attacksim.py). Older stored runs have none. */
+  revision?: number;
   samples: AttackSample[];
   summary: AttackSummary;
   totals?: AttackTotals;
+}
+
+/** A stored exfiltration without a revision left the uploads that a full egress dropped out of its load. */
+export function understatesLoad(metrics: AttackMetrics): boolean {
+  return metrics.kind === "exfil" && metrics.revision === undefined && metrics.totals !== undefined
+    && metrics.samples.some((sample) => sample.availability < 100);
 }
 
 export function buildAttackScenario(config: AttackConfig): AttackScenarioWire {

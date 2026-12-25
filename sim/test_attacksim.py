@@ -308,6 +308,18 @@ def test_exfiltration_leaves_through_the_inspected_egress():
     assert arrived == pytest.approx(metrics["totals"]["attack_sent"], abs=20)
 
 
+def test_a_full_egress_does_not_lower_the_offered_load():
+    def loads(capacity):
+        samples = run_replication(_campaign("exfil", defense=0, capacity=capacity), 1)["metrics"]["samples"]
+        return [sample["attackLoad"] for sample in samples]
+    # The same uploads ask for the link, whether it has room for them or not.
+    assert loads(0.1) == loads(10)
+
+
+def test_metrics_say_which_meaning_their_figures_have():
+    assert run_replication(SCENARIO, 1)["metrics"]["revision"] == 2
+
+
 def test_defence_cuts_the_damage_of_a_flood():
     def damage(kind, defense):
         samples = run_replication(_campaign(kind, defense=defense), 1)["metrics"]["samples"]
@@ -356,6 +368,22 @@ def test_a_split_equals_one_worker_exactly(kind):
         metrics, crossed = _partitioned_metrics(scenario, parts, 3)
         assert metrics == single, f"{parts} parts"
         assert (crossed > 0) == (parts > 1)
+
+
+def test_a_split_equals_one_worker_when_the_egress_drops_uploads():
+    scenario = _campaign("exfil", scale=9_000, capacity=0.5)
+    single = json.loads(json.dumps(run_replication(scenario, 3)["metrics"]))
+    assert min(sample["availability"] for sample in single["samples"]) < 100
+    for parts in (2, 5, len(ESTATE)):
+        assert _partitioned_metrics(scenario, parts, 3)[0] == single, f"{parts} parts"
+
+
+def test_a_split_equals_one_worker_without_edges():
+    scenario = _campaign("synflood", defense=0, capacity=2)
+    scenario["nodes"] = [node for node in scenario["nodes"] if node["role"] != "edge"]
+    single = json.loads(json.dumps(run_replication(scenario, 3)["metrics"]))
+    for parts in (2, 5, len(scenario["nodes"])):
+        assert _partitioned_metrics(scenario, parts, 3)[0] == single, f"{parts} parts"
 
 
 def test_a_split_equals_one_worker_on_an_uneven_grid():
