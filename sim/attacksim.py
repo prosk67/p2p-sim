@@ -591,7 +591,11 @@ class FloodVictim(Asset):
         self.held = [0, 0]  # table slots taken by legitimate and attack units
         self.overwhelmed = False
         if not self.model.edges:
-            self.poisson(0.0, self.model.legit_per_s, lambda now: self.receive(now, "request", now))
+            self.poisson(0.0, self.model.legit_per_s, self._customer)
+
+    def _customer(self, now: float) -> None:
+        self.count["sent"] += 1
+        self.receive(now, "request", now)
 
     def receive(self, now: float, what: str, born: float) -> None:
         attack = what == "attack"
@@ -996,6 +1000,7 @@ class Sampler:
         # leaving the file server. A worm's scans are stopped by isolation.
         senders = model.bots if model.flood else model.endpoints if kind == "worm" else [model.files]
         customers = (model.edges or front) if model.flood else front
+        asked = "sent" if model.flood and not model.edges else "legit"  # a victim's `legit` counts retries too
         for token, row in named.items():
             totals["events"] += row["events"]
             totals["infections"] += row["infections"]
@@ -1005,7 +1010,7 @@ class Sampler:
             if token in senders:
                 totals["attack_sent"] += row["sent"]
             if token in customers:
-                totals["legit_sent"] += row["legit"]
+                totals["legit_sent"] += row[asked]
             if token in front:
                 totals["legit_served"] += row["served"]
                 totals["legit_failed"] += row["failed"]

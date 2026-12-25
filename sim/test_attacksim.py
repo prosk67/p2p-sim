@@ -267,6 +267,15 @@ def test_a_full_connection_table_makes_clients_retry():
     assert waits <= {12, 1012, 3012} and len(waits) > 1
 
 
+def test_customers_who_retry_are_counted_once_without_edges():
+    scenario = _campaign("synflood", defense=0, capacity=2)
+    scenario["nodes"] = [node for node in scenario["nodes"] if node["role"] != "edge"]
+    totals = run_replication(scenario, 1)["metrics"]["totals"]
+    assert totals["legit_failed"] > 1000
+    # What is missing is still waiting to retry when the campaign ends.
+    assert 0 <= totals["legit_sent"] - totals["legit_served"] - totals["legit_failed"] < 400
+
+
 def test_a_worm_spreads_host_by_host_until_isolated():
     exposed = run_replication(_campaign("worm", defense=0), 1)["metrics"]
     infected = [sample["compromised"] for sample in exposed["samples"]]
