@@ -564,6 +564,12 @@ def test_the_blocked_share_covers_the_whole_attack(kind):
     assert 0 < summary["blockedPct"] < max(sample["blocked"] for sample in metrics["samples"])
 
 
+def test_the_blocked_share_is_measured_in_a_slow_exfiltration():
+    # An hour-long upload sends fewer than two chunks per second.
+    metrics = run_replication(_campaign("exfil", defense=100, capacity=10, duration=3600), 1)["metrics"]
+    assert max(sample["blocked"] for sample in metrics["samples"]) == 100
+
+
 def test_earlier_detection_limits_the_damage():
     def run(kind, detect):
         return run_replication(_campaign(kind, detect=detect), 1)["metrics"]

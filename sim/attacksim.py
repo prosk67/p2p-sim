@@ -231,6 +231,7 @@ SERVERS = 12           # servers behind every service and target asset
 MAX_WORM_HOSTS = 12_000   # simulated hosts; each stands for scale / hosts real ones
 MAX_EXFIL_HOSTS = 3_000
 TRAILING_S = 2.0       # rates and percentages in a sample cover this many seconds
+UPLOADS_SEEN = 40      # an exfiltration's blocked share covers the time this many uploads take
 QUEUE_S = 1.0          # a queue this long (in seconds of work) drops what arrives
 SYN_HOLD_S = 4.0       # a connection-table slot stays taken this long
 SYN_RETRIES = (1.0, 2.0)  # a refused client tries again after these waits
@@ -920,6 +921,8 @@ class Sampler:
         self.recent: deque[tuple[float, dict[str, list]]] = deque()
         self.sums = {token: [0] * len(ROW) for token in self.model.order}
         self.delays: list[float] = []
+        self.uploads: deque[tuple[float, int, int]] = deque()  # arrived at the egress, and blocked there
+        self.arrived = self.stopped = 0  # their sums
         self.index = 0
         self.availability, self.latency = 100.0, BASE_LATENCY
         self.leaked, self.blocked = 0, 0.0
@@ -984,7 +987,8 @@ class Sampler:
                 self.leaked += sum(named[token]["sent"] for token in exits)
                 impact = self.leaked * model.attack_volume / 8
                 impact_pct = _clamp(impact / 75 * 100, 0, 100)
-                blocked = self._blocked(total(front, "attack"), total(front, "blocked"))
+                blocked = self._blocked_uploads(previous, now, *(
+                    sum(named[token][name] for token in front) for name in ("attack", "blocked")))
 
         availability = self.availability
         load_ratio = (attack_load + legit_load) / sc["capacity"]
@@ -1051,6 +1055,18 @@ class Sampler:
                     bisect.insort(self.delays, delay)
                 else:
                     del self.delays[bisect.bisect_left(self.delays, delay)]
+
+    def _blocked_uploads(self, previous: float, now: float, arrived: int, stopped: int) -> float:
+        """The blocked share of an exfiltration. A long campaign uploads slowly, so it looks back further."""
+        look_back = max(TRAILING_S, UPLOADS_SEEN / self.model.chunks_per_s)
+        self.uploads.append((previous, arrived, stopped))
+        self.arrived += arrived
+        self.stopped += stopped
+        while len(self.uploads) > 1 and now - self.uploads[1][0] >= look_back - 1e-9:
+            _t, arrived, stopped = self.uploads.popleft()
+            self.arrived -= arrived
+            self.stopped -= stopped
+        return self._blocked(self.arrived, self.stopped)
 
     def _blocked(self, seen: int, stopped: int) -> float:
         """Share of the attack the filters stop, held while too little arrives to measure it."""

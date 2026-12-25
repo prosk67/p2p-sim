@@ -473,7 +473,7 @@ export interface AttackSample {
   availability: number;
   compromised: number;
   botsActive: number;
-  /** Share stopped over the last two seconds; for a worm, hosts isolated so far. */
+  /** Share stopped over the last two seconds, or longer in a slow exfiltration; for a worm, hosts isolated so far. */
   blocked: number;
   /** The same share since the start. Older stored runs have none. */
   blockedTotal?: number;
