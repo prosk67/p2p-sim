@@ -76,6 +76,7 @@ MAX_PHASES = 40
 # The largest report: the nodes and the gateway read at most 64 MiB, and a split
 # checked against one node carries the samples twice.
 MAX_REPORT_BYTES = 60 << 20
+MAX_PLAN_BYTES = 4 << 20  # part of that report, and the most the gateway reads as a preview
 MAX_STREAM_SPEED = 60.0
 
 # What the figures mean. Metrics without a revision left the uploads that a full
@@ -218,11 +219,13 @@ def window_count(duration: float, step: float) -> int:
 def report_bytes(samples: int, nodes: list[dict], phases: list[dict]) -> int:
     """Upper estimate of a report with its one-node check: each sample holds
     some 500 bytes of figures, its phase id, and 40 bytes and the id per asset."""
-    def encoded(text: str) -> int:
-        return len(json.dumps(text)) + 5 * sum(text.count(char) for char in "<>&")  # Go writes these as \u003c
+    phase = max(_encoded_bytes(item["id"]) for item in phases)
+    return 2 * samples * (500 + phase + sum(40 + _encoded_bytes(node["id"]) for node in nodes))
 
-    phase = max(encoded(item["id"]) for item in phases)
-    return 2 * samples * (500 + phase + sum(40 + encoded(node["id"]) for node in nodes))
+
+def _encoded_bytes(value: Any) -> int:
+    text = json.dumps(value, separators=(",", ":"))
+    return len(text) + 5 * sum(text.count(char) for char in "<>&")  # Go writes these as \u003c
 
 
 # ---------------------------------------------------------------------------
@@ -1200,7 +1203,7 @@ def partition_plan(sc: dict, parts: int) -> dict:
     for owner in assignment.values():
         load[owner] += 1
     lookahead = sc["step"]
-    return {
+    plan = {
         "ok": True,
         "parts": parts,
         "assignment": {token: assignment[token] for token in sorted(assignment)},
@@ -1209,6 +1212,11 @@ def partition_plan(sc: dict, parts: int) -> dict:
         "windows": window_count(sc["duration"], lookahead),
         "load": load,
     }
+    size = _encoded_bytes(plan)
+    if size > MAX_PLAN_BYTES:
+        raise ScenarioError(f"the partition plan would take {size / 2**20:.1f} MiB, over the limit of "
+                            f"{MAX_PLAN_BYTES >> 20}; use fewer parts, fewer nodes or shorter ids")
+    return plan
 
 
 def merge_partition_states(scenario: Any, states: Any) -> dict:

@@ -338,6 +338,20 @@ def test_the_log_tells_what_happened_when_it_happened():
         assert entry["node"] in {node["id"] for node in ESTATE}
 
 
+@pytest.mark.parametrize("name, parts, fits", [
+    ("h{}", 8, True), ("<<<<<<<<<<<<{:03d}", 3, False), ("workstation-group-{:03d}", 8, False),
+], ids=["short ids", "ids that Go escapes", "long ids"])
+def test_a_plan_too_large_for_the_gateway_is_refused(name, parts, fits):
+    nodes = [{"id": name.format(index) if index else "dc", "index": index, "units": 1,
+              "role": "endpoint" if index else "target"} for index in range(496)]
+    sc = validate({**SCENARIO, "kind": "worm", "duration": 10, "nodes": nodes})
+    if fits:
+        assert partition_plan(sc, parts)["cut_links"]
+    else:
+        with pytest.raises(ScenarioError, match="plan would take"):
+            partition_plan(sc, parts)
+
+
 def test_partition_plan_is_deterministic_balanced_and_complete():
     scenario = validate(SCENARIO)
     first = partition_plan(scenario, 2)
