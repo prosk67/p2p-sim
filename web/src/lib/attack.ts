@@ -255,6 +255,11 @@ export function normalizeConfig(raw: Partial<AttackConfig> & { kind: AttackKind 
   };
 }
 
+/** The seed that will run for what was typed: whole, and small enough for a number to hold exactly. */
+export function typedSeed(text: string): number {
+  return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(Number(text) || 0)));
+}
+
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

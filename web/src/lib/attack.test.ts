@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
   attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario, workstationsInfected,
-  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, resumeAt, sampleAt, understatesLoad, worstSample,
+  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, resumeAt, sampleAt, typedSeed, understatesLoad, worstSample,
   type AttackKind, type AttackMetrics, type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
 
@@ -59,6 +59,13 @@ describe("normalizeConfig", () => {
       expect(config.intensity).toBe(getScenario(kind).defaultIntensity);
       expect(config.capacity).toBe(getScenario(kind).defaultCapacity);
     }
+  });
+
+  it.each([
+    ["9007199254740993", Number.MAX_SAFE_INTEGER], ["1e999", Number.MAX_SAFE_INTEGER], ["-3", 0], ["", 0], ["12.4", 12],
+  ])("runs the seed the field shows for %j", (text, seed) => {
+    expect(typedSeed(text)).toBe(seed);
+    expect(normalizeConfig({ kind: "ddos", seed: typedSeed(text) }).seed).toBe(seed);
   });
 
   it("rejects fractional seeds", () => {
