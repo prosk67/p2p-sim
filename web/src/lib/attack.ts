@@ -233,7 +233,7 @@ export interface AttackConfig {
 
 export const DEFAULT_DURATION = 300;
 /** Detection times that keep every phase inside the campaign and in a sensible order. */
-export const MIN_DETECT = 0.25;
+export const MIN_DETECT = 0.29;
 export const MAX_DETECT = 0.72;
 export const SAMPLE_STEP = 0.5;
 export const MIN_SCALE = 500;
