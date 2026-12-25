@@ -1,8 +1,12 @@
 import { useId } from "react";
 import { AxisFrame } from "../charts/AxisFrame";
 import { EmptyState, PanelTitle } from "../PagePrimitives";
-import { compact, sampleAt, sampleIndexAt, type AttackRun } from "../../lib/attack";
+import { FULL_THEFT_GB, compact, sampleAt, sampleIndexAt, type AttackRun, type AttackSample } from "../../lib/attack";
 import { seriesSummary } from "../../lib/chart";
+
+/** A theft reads in gigabytes: its share of the chart's scale stops at 100%. */
+const impactText = ({ scenario }: AttackRun, sample: AttackSample) => (scenario.id === "exfil"
+  ? `Stolen: ${sample.impact.toFixed(1)} GB` : `${scenario.impactLabel}: ${sample.impactPct.toFixed(1)}%`);
 
 interface Props {
   run: AttackRun;
@@ -19,8 +23,9 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
   const yMax = impact ? 100 : Math.max(run.config.capacity, ...run.samples.map((sample) => sample.attackLoad + sample.legitLoad)) * 1.08;
   const yTicks = impact ? [0, 25, 50, 75, 100] : [0, 0.25, 0.5, 0.75, 1].map((fraction) => fraction * yMax);
   const current = sampleAt(run, clock);
+  const scale = run.scenario.id === "exfil" ? ` (100% = ${FULL_THEFT_GB} GB)` : "";
   const summary = impact
-    ? `${seriesSummary("Impact", run.samples.map((sample) => sample.impactPct))} ${seriesSummary("Availability", run.samples.map((sample) => sample.availability))}`
+    ? `${seriesSummary(`Impact${scale}`, run.samples.map((sample) => sample.impactPct))} ${seriesSummary("Availability", run.samples.map((sample) => sample.availability))}`
     : seriesSummary("Attack load", run.samples.map((sample) => sample.attackLoad));
   const lastT = run.samples[run.samples.length - 1].t;
   const legend = impact ? (
@@ -61,7 +66,7 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
         axisClassName="attack-chart-axis"
         ariaLabel={impact ? `Impact and availability over the campaign. ${summary}` : `Attack load versus target capacity over the campaign. ${summary}`}
         legend={legend}
-        caption={<text className="attack-chart-axis" x={pad.left} y={12}>{impact ? `${run.scenario.impactLabel} · availability` : `${run.scenario.attackLabel} · ${run.scenario.unit}`}</text>}
+        caption={<text className="attack-chart-axis" x={pad.left} y={12}>{impact ? `${run.scenario.impactLabel}${scale} · availability` : `${run.scenario.attackLabel} · ${run.scenario.unit}`}</text>}
         indexCount={run.samples.length}
         indexAtX={(time) => (time > lastT + run.step ? null : sampleIndexAt(run, time))}
         onSeek={onSeek}
@@ -104,7 +109,7 @@ function AttackChart({ run, clock, onSeek, variant }: Props & { variant: "load" 
                 <g className="chart-hover-tooltip" transform={`translate(${Math.min(xAt + 8, geometry.plotRight - 132)}, ${geometry.plotTop + 4})`}>
                   <rect width="132" height="43" rx="4" />
                   <text x="8" y="16">t = {hovered.t.toFixed(1)}s</text>
-                  <text x="8" y="33">{impact ? `${run.scenario.impactLabel}: ${hovered.impactPct.toFixed(1)}%` : `Load: ${compact(hovered.attackLoad)}`}</text>
+                  <text x="8" y="33">{impact ? impactText(run, hovered) : `Load: ${compact(hovered.attackLoad)}`}</text>
                 </g>
               </>}
             </>

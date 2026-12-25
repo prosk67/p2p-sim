@@ -144,7 +144,7 @@ export const ATTACK_SCENARIOS: Record<AttackKind, AttackScenario> = {
     severity: "stealth",
     unit: "Gbps",
     scaleLabel: "Exposed hosts",
-    capacityLabel: "Egress inspection",
+    capacityLabel: "Egress bandwidth",
     attackLabel: "Exfil rate",
     impactLabel: "Data exfiltrated",
     impactUnit: "GB",
@@ -786,6 +786,9 @@ export function applyAttackEvents(state: AttackLive, events: AttackStreamEvent[]
   }
   return next;
 }
+
+/** The theft drawn as 100% on the impact chart; `impact / 75` in attacksim.py. */
+export const FULL_THEFT_GB = 75;
 
 /** What to show until a new stream answers: its frontier is where it will start, not how far the old one got. */
 export function resumeAt(state: AttackLive, start: number): AttackLive {
