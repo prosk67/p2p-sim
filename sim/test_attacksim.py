@@ -12,6 +12,7 @@ from attacksim import (
     Model,
     PartitionWorker,
     ScenarioError,
+    grid_times,
     merge_partition_states,
     partition_plan,
     run_replication,
@@ -258,6 +259,19 @@ def test_a_split_equals_one_worker_exactly(kind):
 def test_a_split_equals_one_worker_on_an_uneven_grid():
     scenario = _campaign("ddos", duration=20.3, step=0.7)
     assert _partitioned_metrics(scenario, 3, 5)[0] == json.loads(json.dumps(run_replication(scenario, 5)["metrics"]))
+
+
+@pytest.mark.parametrize("duration, step", [(261, 0.009), (1080, 0.036), (2061.8, 0.122)])
+def test_the_sample_grid_never_repeats_a_time(duration, step):
+    # These divide to just above a whole number of steps.
+    times = grid_times({"duration": duration, "step": step})
+    assert all(before < after for before, after in zip(times, times[1:]))
+    assert times[-1] == duration
+
+
+def test_a_campaign_on_a_rounded_grid_runs_to_its_end():
+    metrics = run_replication(_campaign("worm", duration=2061.8, step=0.122, scale=50), 1)["metrics"]
+    assert metrics["samples"][-1]["t"] == 2061.8
 
 
 @pytest.mark.parametrize("kind", ["worm", "exfil"])

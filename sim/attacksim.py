@@ -177,7 +177,7 @@ def validate(raw: Any) -> dict:
         previous = at
         phases.append({"id": pid, "at": at})
 
-    windows = max(1, math.ceil(duration / step - 1e-12))
+    windows = window_count(duration, step)
     if windows > MAX_WINDOWS:
         raise ScenarioError(f"campaign needs {windows} windows; increase step or shorten the run")
     if windows + 1 > MAX_SAMPLES:
@@ -189,6 +189,12 @@ def validate(raw: Any) -> dict:
         "detect": detect,
         "nodes": nodes, "phases": phases,
     }
+
+
+def window_count(duration: float, step: float) -> int:
+    """Steps that cover the campaign. The division may land just above a whole
+    number; the tolerance is wider than that error and far below any real step."""
+    return max(1, math.ceil(duration / step - 1e-9))
 
 
 # ---------------------------------------------------------------------------
@@ -249,8 +255,7 @@ def _split_count(total: int, weights: list[float]) -> list[int]:
 
 def grid_times(sc: dict) -> list[float]:
     """Sample times: 0, every step, and the end of the campaign."""
-    windows = max(1, math.ceil(sc["duration"] / sc["step"] - 1e-12))
-    return [min(sc["duration"], index * sc["step"]) for index in range(windows)] + [sc["duration"]]
+    return [index * sc["step"] for index in range(window_count(sc["duration"], sc["step"]))] + [sc["duration"]]
 
 
 class Model:
@@ -1116,7 +1121,7 @@ def partition_plan(sc: dict, parts: int) -> dict:
     for owner in assignment.values():
         load[owner] += 1
     lookahead = sc["step"]
-    windows = len(grid_times(sc)) - 1
+    windows = window_count(sc["duration"], lookahead)
     if windows > MAX_WINDOWS:
         raise ScenarioError(f"partition plan needs {windows} windows; increase step or shorten the run")
     return {
@@ -1381,7 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.validate:
             sc = validate(raw)
-            windows = max(1, math.ceil(sc["duration"] / sc["step"] - 1e-12))
+            windows = window_count(sc["duration"], sc["step"])
             _write({"ok": True, "kind": sc["kind"], "nodes": len(sc["nodes"]),
                     "samples": windows + 1, "windows": windows})
         elif args.plan:
