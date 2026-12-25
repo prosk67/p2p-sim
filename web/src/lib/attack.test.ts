@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ATTACK_ORDER, ATTACK_SCENARIOS, SAMPLE_STEP, VIEW_H, VIEW_W, applyAttackEvents, attackRun,
   attackRunFromMetrics, buildAttackPaths, buildAttackScenario, buildTopology, compact, followClock, getScenario, workstationsInfected,
-  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, sampleAt, understatesLoad, worstSample,
+  initialAttackLive, normalizeConfig, percent, phaseFor, recoveryText, resumeAt, sampleAt, understatesLoad, worstSample,
   type AttackKind, type AttackMetrics, type AttackSample, type AttackStreamEvent, type AttackSummary,
 } from "./attack";
 
@@ -228,6 +228,14 @@ describe("applyAttackEvents", () => {
     const resumed = applyAttackEvents(paused, [meta(1), ...samplesOf(FLOOD)]);
     expect(resumed.samples).toEqual(FLOOD);
     expect(resumed.frontier).toBe(4);
+  });
+
+  it("holds the shown time at the new start until the new stream answers", () => {
+    const old = applyAttackEvents(initialAttackLive, [meta(), ...samplesOf(FLOOD)]);
+    const waiting = resumeAt({ ...old, error: "the node left" }, 1);
+    expect(followClock(1, waiting.frontier, 0.5, 0.1)).toBe(1);
+    expect(waiting.samples).toEqual(FLOOD);
+    expect(waiting.error).toBeNull();
   });
 
   it("reports a node's error and keeps what it had simulated", () => {

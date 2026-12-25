@@ -782,6 +782,11 @@ export function applyAttackEvents(state: AttackLive, events: AttackStreamEvent[]
   return next;
 }
 
+/** What to show until a new stream answers: its frontier is where it will start, not how far the old one got. */
+export function resumeAt(state: AttackLive, start: number): AttackLive {
+  return { ...state, frontier: start, error: null };
+}
+
 /** Glides the shown time towards the simulated one, never past it and never far behind. */
 export function followClock(clock: number, frontier: number, step: number, advance: number): number {
   return Math.min(frontier, Math.max(clock + advance, frontier - 2 * step));

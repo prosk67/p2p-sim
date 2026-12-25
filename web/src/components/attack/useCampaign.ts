@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiClient } from "../../api/client";
 import {
-  applyAttackEvents, attackRun, buildAttackScenario, followClock, initialAttackLive,
+  applyAttackEvents, attackRun, buildAttackScenario, followClock, initialAttackLive, resumeAt,
   type AttackConfig, type AttackLive, type AttackMetrics, type AttackStreamEvent,
 } from "../../lib/attack";
 import { prefersReducedMotion } from "../../lib/motion";
@@ -46,7 +46,7 @@ export function useCampaign(api: ApiClient, idleConfig: AttackConfig) {
   const stream = (campaign: AttackConfig, from: number, atSpeed: number) => {
     stopStream();
     const start = Math.max(0, Math.min(from, campaign.duration - liveNow.current.step));
-    showLive({ ...liveNow.current, error: null });
+    showLive(resumeAt(liveNow.current, start));
     setStage("connecting");
     close.current = api.openAttackStream(node.current, buildAttackScenario(campaign), atSpeed, campaign.seed, start,
       (event) => { buffer.current.push(event); });
