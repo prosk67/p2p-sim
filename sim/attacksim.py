@@ -73,8 +73,9 @@ MIN_CAPACITY = 1e-6
 MAX_INT = 2**63 - 1  # what the Go nodes can hold
 MAX_NODES = 500
 MAX_PHASES = 40
-MAX_WINDOWS = 200_000
-MAX_SAMPLES = 200_000
+# The largest report: the nodes and the gateway read at most 64 MiB, and a split
+# checked against one node carries the samples twice.
+MAX_REPORT_BYTES = 60 << 20
 MAX_STREAM_SPEED = 60.0
 
 KINDS = ("ddos", "synflood", "worm", "exfil")
@@ -191,11 +192,10 @@ def validate(raw: Any) -> dict:
         previous = at
         phases.append({"id": pid, "at": at})
 
-    windows = window_count(duration, step)
-    if windows > MAX_WINDOWS:
-        raise ScenarioError(f"campaign needs {windows} windows; increase step or shorten the run")
-    if windows + 1 > MAX_SAMPLES:
-        raise ScenarioError(f"campaign needs more than {MAX_SAMPLES} samples")
+    size = report_bytes(window_count(duration, step) + 1, nodes, phases)
+    if size > MAX_REPORT_BYTES:
+        raise ScenarioError(f"the campaign's report would take about {math.ceil(size / 2**20)} MiB, over the limit of "
+                            f"{MAX_REPORT_BYTES >> 20}; increase step, shorten the run or use fewer nodes")
 
     return {
         "kind": kind, "duration": duration, "step": step, "seed": seed,
@@ -209,6 +209,16 @@ def window_count(duration: float, step: float) -> int:
     """Steps that cover the campaign. The division may land just above a whole
     number; the tolerance is wider than that error and far below any real step."""
     return max(1, math.ceil(duration / step - 1e-9))
+
+
+def report_bytes(samples: int, nodes: list[dict], phases: list[dict]) -> int:
+    """Upper estimate of a report with its one-node check: each sample holds
+    some 500 bytes of figures, its phase id, and 40 bytes and the id per asset."""
+    def encoded(text: str) -> int:
+        return len(json.dumps(text)) + 5 * sum(text.count(char) for char in "<>&")  # Go writes these as \u003c
+
+    phase = max(encoded(item["id"]) for item in phases)
+    return 2 * samples * (500 + phase + sum(40 + encoded(node["id"]) for node in nodes))
 
 
 # ---------------------------------------------------------------------------
@@ -1151,16 +1161,13 @@ def partition_plan(sc: dict, parts: int) -> dict:
     for owner in assignment.values():
         load[owner] += 1
     lookahead = sc["step"]
-    windows = window_count(sc["duration"], lookahead)
-    if windows > MAX_WINDOWS:
-        raise ScenarioError(f"partition plan needs {windows} windows; increase step or shorten the run")
     return {
         "ok": True,
         "parts": parts,
         "assignment": {token: assignment[token] for token in sorted(assignment)},
         "cut_links": sorted(f"{a}>{b}" for a, b in model.routes if assignment[a] != assignment[b]),
         "lookahead": lookahead,
-        "windows": windows,
+        "windows": window_count(sc["duration"], lookahead),
         "load": load,
     }
 

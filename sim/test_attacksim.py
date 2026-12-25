@@ -8,13 +8,16 @@ from pathlib import Path
 import pytest
 
 from attacksim import (
+    MAX_REPORT_BYTES,
     ROW,
+    Campaign,
     Model,
     PartitionWorker,
     ScenarioError,
     grid_times,
     merge_partition_states,
     partition_plan,
+    report_bytes,
     run_replication,
     stream_campaign,
     validate,
@@ -187,6 +190,37 @@ def test_the_smallest_and_largest_accepted_inputs_run(kind, change):
     assert result.returncode == 0, result.stderr
     metrics = json.loads(result.stdout, parse_constant=pytest.fail)["metrics"]
     assert metrics["samples"][-1]["t"] == change.get("duration", 60)
+
+
+def test_a_campaign_whose_report_would_be_too_large_is_refused():
+    with pytest.raises(ScenarioError, match="report would take"):
+        validate(_campaign("ddos", duration=3600, step=0.03))
+
+
+def _renamed(kind, char, **changes):
+    scenario = _campaign(kind, **changes)
+    for index, node in enumerate(scenario["nodes"]):
+        node["id"] = f"{index:02}".ljust(64, char)
+    return scenario
+
+
+@pytest.mark.parametrize("scenario", [
+    _campaign("ddos", duration=3600, step=0.13),  # close to the limit
+    _renamed("exfil", "<"), _renamed("worm", "&"), _renamed("ddos", ">"), _renamed("synflood", "\U0001f600"),
+    _campaign("ddos", phases=[{"id": "\U0001f600" * 64, "at": 0}]),
+    _campaign("worm", phases=[{"id": "<" * 64, "at": 0}]),
+], ids=["close to the limit", "<", "&", ">", "emoji", "emoji phase", "< phase"])
+def test_a_report_stays_below_its_estimate(scenario):
+    def encoded(value):  # as Go writes it
+        text = json.dumps(value, separators=(",", ":"))
+        return len(text) + 5 * sum(text.count(char) for char in "<>&")
+    sc = validate(scenario)
+    campaign = Campaign(sc, 1)
+    campaign.advance(sc["duration"])
+    metrics, state = encoded(campaign.metrics()), encoded(campaign.state())
+    estimate = report_bytes(len(campaign.times), sc["nodes"], sc["phases"])
+    # A split checked against one node reports the metrics twice.
+    assert max(2 * metrics, metrics + state) < estimate <= MAX_REPORT_BYTES
 
 
 def test_replication_is_deterministic_and_covers_the_grid():
