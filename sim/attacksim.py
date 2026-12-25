@@ -55,6 +55,7 @@ exit 0 on success and 1 on invalid input or failure.
 from __future__ import annotations
 
 import argparse
+import bisect
 import heapq
 import json
 import math
@@ -901,7 +902,10 @@ class Sampler:
     def __init__(self, sc: dict):
         self.sc, self.model = sc, Model(sc)
         self.times = grid_times(sc)
+        # The rows of the last TRAILING_S, with their sums and sorted delays kept up to date.
         self.recent: deque[tuple[float, dict[str, list]]] = deque()
+        self.sums = {token: [0] * len(ROW) for token in self.model.order}
+        self.delays: list[float] = []
         self.index = 0
         self.availability, self.latency = 100.0, BASE_LATENCY
         self.leaked, self.blocked = 0, 0.0
@@ -915,19 +919,6 @@ class Sampler:
         previous = self.times[self.index - 1] if self.index else 0.0
         self.index += 1
         named = {token: dict(zip(ROW, row)) for token, row in rows.items()}
-        self.recent.append((previous, rows))
-        while len(self.recent) > 1 and now - self.recent[1][0] >= TRAILING_S - 1e-9:
-            self.recent.popleft()
-        span = max(1e-9, now - self.recent[0][0]) if now > 0 else sc["step"]
-
-        column = {name: index for index, name in enumerate(ROW)}
-
-        def total(tokens: list[str], *names: str) -> int:
-            return sum(row[token][column[name]] for _t, row in self.recent for token in tokens for name in names)
-
-        def gauge(tokens: list[str], name: str) -> float:
-            return sum(named[token][name] * model.weight[token] for token in tokens)
-
         # Who sees the customers, and whose load the campaign is judged by.
         if model.flood:
             front = [model.victim]
@@ -935,12 +926,25 @@ class Sampler:
             front = model.endpoints
         else:
             front = [model.egress] if model.egress else []
+        self.recent.append((previous, rows))
+        self._slide(rows, front, 1)
+        while len(self.recent) > 1 and now - self.recent[1][0] >= TRAILING_S - 1e-9:
+            self._slide(self.recent.popleft()[1], front, -1)
+        span = max(1e-9, now - self.recent[0][0]) if now > 0 else sc["step"]
+
+        column = {name: index for index, name in enumerate(ROW)}
+
+        def total(tokens: list[str], *names: str) -> int:
+            return sum(self.sums[token][column[name]] for token in tokens for name in names)
+
+        def gauge(tokens: list[str], name: str) -> float:
+            return sum(named[token][name] * model.weight[token] for token in tokens)
+
         served, failed = total(front, "served"), total(front, "failed")
         if served + failed:
             self.availability = 100 * served / (served + failed)
-        delays = sorted(delay for _t, row in self.recent for token in front for delay in row[token][len(ROW)])
-        if delays:
-            self.latency = delays[math.ceil(0.95 * len(delays)) - 1]
+        if self.delays:
+            self.latency = self.delays[math.ceil(0.95 * len(self.delays)) - 1]
 
         legit_load, bots_active, target_compromise = 0.0, 0.0, 0.0
         if model.flood:
@@ -1019,6 +1023,19 @@ class Sampler:
             "log": [{"t": t, "level": level, "node": model.order[index], "text": text} for t, index, level, text in log],
             "nodes": {token: self._node(token, named[token], total, span, load_ratio) for token in model.order},
         }
+
+    def _slide(self, rows: dict[str, list], front: list[str], sign: int) -> None:
+        """Adds a sample's rows to the running sums, or takes them out again."""
+        for token, row in rows.items():
+            sums = self.sums[token]
+            for index in range(len(ROW)):
+                sums[index] += sign * row[index]
+        for token in front:
+            for delay in rows[token][len(ROW)]:
+                if sign > 0:
+                    bisect.insort(self.delays, delay)
+                else:
+                    del self.delays[bisect.bisect_left(self.delays, delay)]
 
     def _blocked(self, seen: int, stopped: int) -> float:
         """Share of the attack the filters stop, held while too little arrives to measure it."""
