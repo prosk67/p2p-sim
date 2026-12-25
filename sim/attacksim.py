@@ -1124,12 +1124,14 @@ def summarize(sc: dict, samples: list[dict]) -> dict:
     peak_impact = 0.0
     peak_compromised = 0.0
     time_above_capacity = 0.0
+    previous = 0.0
     for sample in samples:
         peak_load_ratio = max(peak_load_ratio, sample["loadRatio"])
         peak_impact = max(peak_impact, sample["impact"])
         peak_compromised = max(peak_compromised, sample["compromised"])
         if sample["loadRatio"] > 1:
-            time_above_capacity += sc["step"]
+            time_above_capacity += sample["t"] - previous
+        previous = sample["t"]
     peak_index = worst_index(samples)
     peak = samples[peak_index]
     recovery_seconds = None

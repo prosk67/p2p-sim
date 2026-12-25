@@ -571,6 +571,13 @@ def test_summary_describes_the_samples():
     assert samples[-1]["events"] == metrics["totals"]["events"]
 
 
+def test_time_over_capacity_counts_a_short_last_interval_at_its_length():
+    # Samples at 0, 2.5, 5 and 7 s, all but the first over capacity.
+    metrics = run_replication(_campaign("exfil", duration=7, step=2.5, capacity=0.05), 1)["metrics"]
+    assert [sample["loadRatio"] > 1 for sample in metrics["samples"]] == [False, True, True, True]
+    assert metrics["summary"]["timeAboveCapacity"] == 7
+
+
 def test_the_worst_moment_of_a_saturated_flood_is_its_heaviest_load():
     # The threat index stops at 100, so a heavy flood holds it there for a while.
     metrics = run_replication(_campaign("ddos", capacity=20), 1)["metrics"]

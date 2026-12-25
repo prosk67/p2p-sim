@@ -172,6 +172,12 @@ describe("attackRun", () => {
     expect(recoveryText(30.5, String)).toBe("30.5");
   });
 
+  it("counts a short last interval over capacity at its length, in stored runs too", () => {
+    const samples = [sample(0), sample(2, { loadRatio: 2 }), sample(3, { loadRatio: 2 })];
+    expect(attackRun(config, samples, 2, null).summary.timeAboveCapacity).toBe(3);
+    expect(attackRun(config, samples, 2, { ...SUMMARY, timeAboveCapacity: 4 }).summary.timeAboveCapacity).toBe(3);
+  });
+
   it("keeps the log in time order", () => {
     const times = attackRun(config, FLOOD, 0.5, SUMMARY).events.map((event) => event.t);
     expect(times).toEqual([...times].sort((x, y) => x - y));

@@ -617,9 +617,10 @@ export function attackRun(config: AttackConfig, samples: AttackSample[], step: n
     paths: buildAttackPaths(topology.nodes, topology.links)[ATTACK_ORDER.indexOf(config.kind)],
     samples,
     events: buildEvents(samples, scenario, config, topology.nodes, summary !== null),
-    // Runs stored before the worst moment was corrected counted recovery from an
-    // earlier one, so it is always worked out from the samples.
-    summary: summary ? { ...summary, recoverySeconds: recoverySeconds(samples) } : summarize(samples, step, config.kind),
+    // Older nodes stored other rules for these two, so they are always worked out from the samples.
+    summary: summary
+      ? { ...summary, recoverySeconds: recoverySeconds(samples), timeAboveCapacity: timeAboveCapacity(samples) }
+      : summarize(samples, config.kind),
     step,
   };
 }
@@ -655,6 +656,11 @@ function recoverySeconds(samples: AttackSample[]): number | null {
   return worst && recovered ? recovered.t - worst.t : null;
 }
 
+/** How long the samples were over capacity. The last interval may be shorter than a step. */
+function timeAboveCapacity(samples: AttackSample[]): number {
+  return samples.reduce((sum, sample, index) => sum + (index && sample.loadRatio > 1 ? sample.t - samples[index - 1].t : 0), 0);
+}
+
 /** Recovery in words. 0 means service was up at the worst moment, as in a quiet theft, so nothing recovered. */
 export function recoveryText(seconds: number | null, format: (seconds: number) => string): string {
   if (seconds === null) return "Not reached";
@@ -673,18 +679,17 @@ export function workstationsInfected(metrics: AttackMetrics): number | null {
 }
 
 /** The summary of an unfinished campaign, as attacksim.py computes it at the end. */
-function summarize(samples: AttackSample[], step: number, kind: AttackKind): AttackSummary {
+function summarize(samples: AttackSample[], kind: AttackKind): AttackSummary {
   const worst = worstSample(samples);
   const result: AttackSummary = {
     peakThreat: 0, peakLoadRatio: 0, peakImpact: 0, peakCompromised: 0,
-    timeAboveCapacity: 0, recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
+    timeAboveCapacity: timeAboveCapacity(samples), recoverySeconds: null, exfiltratedGb: 0, blockedPct: 0,
   };
   for (const sample of samples) {
     result.peakLoadRatio = Math.max(result.peakLoadRatio, sample.loadRatio);
     result.peakImpact = Math.max(result.peakImpact, sample.impact);
     result.peakCompromised = Math.max(result.peakCompromised, sample.compromised);
     result.blockedPct = sample.blockedTotal ?? Math.max(result.blockedPct, sample.blocked);
-    if (sample.loadRatio > 1) result.timeAboveCapacity += step;
   }
   if (!worst) return result;
   result.peakThreat = worst.threat;
